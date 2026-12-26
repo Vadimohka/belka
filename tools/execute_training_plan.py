@@ -1,16 +1,16 @@
 """Execute an already verified plan using a stable snapshot of its input generations."""
 from __future__ import annotations
 import fcntl
-import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
 from data_pipeline.contracts import corpus_generation
-from tools.training_artifacts import PACK, atomic_json, file_hash, inside, read_json
+from tools.training_artifacts import PACK, atomic_json, digest, file_hash, inside, positive, read_json
 
 
 def commands(plan, batch, *, cpu=False, base_resume=None, sft_resume=None, base_step=None):
@@ -21,6 +21,7 @@ def commands(plan, batch, *, cpu=False, base_resume=None, sft_resume=None, base_
         f'--depth={p["depth"]}', f'--aspect-ratio={p["aspect_ratio"]}', f'--head-dim={p["head_dim"]}',
         f'--max-seq-len={p["max_seq_len"]}', f'--window-pattern={p["window_pattern"]}',
         f'--device-batch-size={batch}', f'--total-batch-size={p["total_batch_size"]}',
+        f'--horizon-policy={plan["horizon_policy"]}',
         f'--num-iterations={b["base_iterations"]}', f'--eval-every={b["eval_every"]}',
         f'--eval-tokens={b["eval_tokens"]}', f'--save-every={b["save_every"]}',
         '--core-metric-every=-1', '--sample-every=-1',
@@ -81,8 +82,15 @@ def committed_steps(folder):
     if not folder.exists():
         return []
     # Readers below validate full commit metadata/hash membership, not names alone.
-    return sorted(int(p.stem.split('_')[1]) for p in folder.glob('commit_*.json')
-                  if p.stem.split('_')[-1].isdigit())
+    steps = []
+    for path in folder.iterdir():
+        match = re.fullmatch(r'commit_(\d+)\.json', path.name)
+        if match:
+            step = int(match.group(1))
+            if path.name != f'commit_{step:06d}.json' or path.is_symlink() or not path.is_file():
+                raise ValueError(f'invalid checkpoint commit marker: {path.name}')
+            steps.append(step)
+    return sorted(steps)
 
 
 def checkpoint_choices(folder):
@@ -101,17 +109,69 @@ def checkpoint_choices(folder):
 
 
 def phase_finished(folder, horizon):
-    summaries = sorted(folder.glob('result_*.json')) if folder.exists() else []
-    for path in reversed(summaries):
-        summary = read_json(path)
-        step = summary.get('completed_optimizer_steps')
-        if (summary.get('schema') == 'belka-training-result-v1' and type(step) is int and 0 < step <= horizon
-                and step in committed_steps(folder)
-                and (step == horizon or summary.get('completion_reason') == 'early_stopping')):
-            from nanochat.belka_checkpoint import validate_checkpoint
-            validate_checkpoint(str(folder), step, load_optimizer=True, rank=0)
-            return summary
-    return None
+    # Only the newest committed step can end a phase. A stale early-stop
+    # summary must not silently override a newer interrupted checkpoint.
+    steps = committed_steps(folder)
+    if not steps:
+        return None
+    step = steps[-1]
+    path = folder / f'result_{step:06d}.json'
+    if path.is_symlink() or step > horizon:
+        raise ValueError('invalid phase summary path or step beyond the plan')
+    if not path.exists():
+        return None
+    summary = read_json(path)
+    if summary.get('completion_reason') == 'invocation_stop' and step < horizon:
+        return None
+    reason = 'horizon' if step == horizon else 'early_stopping'
+    if (summary.get('schema') != 'belka-training-result-v1' or step < 1
+            or type(summary.get('completed_optimizer_steps')) is not int
+            or summary['completed_optimizer_steps'] != step
+            or type(summary.get('planned_optimizer_steps')) is not int
+            or summary['planned_optimizer_steps'] != horizon
+            or summary.get('training_complete') is not True
+            or summary.get('stopped_before_horizon') is not (step < horizon)
+            or summary.get('completion_reason') != reason):
+        raise ValueError('completion summary disagrees with the committed step or plan horizon')
+    from nanochat.belka_checkpoint import validate_checkpoint
+    validate_checkpoint(str(folder), step, load_optimizer=True, rank=0)
+    return summary
+
+
+def execution_record(run, plan, hardware, *, cpu_smoke, resume):
+    """Bind the initial deadline to the execution. Resume must never recreate it."""
+    execution_file = run/'EXECUTION.json'
+    budget_file = run/'RUN_BUDGET.json'
+    hardware_file = run/'HARDWARE.json'
+    identity = {'plan_sha256': plan['sha256'], 'mode': 'cpu_smoke' if cpu_smoke else 'single_h200',
+                'hardware_report_sha256': hardware['sha256'] if hardware else None}
+    if resume:
+        records = [run/'PLAN.json', execution_file, budget_file]
+        if hardware is not None:
+            records.append(hardware_file)
+        if any(path.is_symlink() or not path.is_file() for path in records):
+            raise ValueError('resume requires the original run records, including the time budget')
+        if read_json(run/'PLAN.json') != plan or (hardware is not None and read_json(hardware_file) != hardware):
+            raise ValueError('saved plan or hardware report changed since the initial execution')
+        budget = read_json(budget_file)
+        if read_json(execution_file) != dict(identity, budget_sha256=digest(budget)):
+            raise ValueError('execution mode, hardware report or time budget changed')
+        start = positive(budget['started_at_unix'], 'run start time')
+        end = positive(budget['deadline_unix'], 'run deadline')
+        if (budget.get('plan_sha256') != plan['sha256'] or start > time.time()
+                or not math.isclose(end-start, plan['budget_hours']*3600, rel_tol=0, abs_tol=0.001)):
+            raise ValueError('saved wall-time budget differs from the immutable plan')
+    else:
+        if any(p.exists() or p.is_symlink() for p in (execution_file, budget_file, hardware_file)):
+            raise ValueError('run already initialized. Use --resume with the original plan')
+        now = time.time()
+        budget = {'plan_sha256': plan['sha256'], 'started_at_unix': now,
+                  'deadline_unix': now + plan['budget_hours']*3600}
+        atomic_json(budget_file, budget)
+        if hardware is not None:
+            atomic_json(hardware_file, hardware)
+        atomic_json(execution_file, dict(identity, budget_sha256=digest(budget)))
+    return identity, budget
 
 
 def execute(plan, hardware, *, resume=False, cpu_smoke=False):
@@ -146,39 +206,17 @@ def execute(plan, hardware, *, resume=False, cpu_smoke=False):
         folders = [run/k/plan['model_tag'] for k in ('base_checkpoints', 'chatsft_checkpoints')]
         if not resume and any(committed_steps(p) for p in folders):
             raise ValueError('checkpoints already exist; use --resume with the original plan')
-        run = snapshot(plan)
-        execution_identity = {'plan_sha256': plan['sha256'], 'mode': 'cpu_smoke' if cpu_smoke else 'single_h200',
-                              'hardware_report_sha256': hardware['sha256'] if hardware else None}
-        execution_file = run/'EXECUTION.json'
-        if execution_file.exists():
-            if read_json(execution_file) != execution_identity:
-                raise ValueError('execution mode or hardware report changed; retain the original acceptance report for resume')
-        else:
-            atomic_json(execution_file, execution_identity)
-            if hardware is not None:
-                atomic_json(run/'HARDWARE.json', hardware)
-        budget_file = run/'RUN_BUDGET.json'
-        if budget_file.exists():
-            wall_budget = read_json(budget_file)
-            if wall_budget.get('plan_sha256') != plan['sha256']:
-                raise ValueError('time budget belongs to a different plan')
-            from tools.training_artifacts import positive
-            positive(wall_budget['started_at_unix'], 'run start time')
-            positive(wall_budget['deadline_unix'], 'run deadline')
-            if not math.isclose(wall_budget['deadline_unix']-wall_budget['started_at_unix'],
-                                plan['budget_hours']*3600, rel_tol=0, abs_tol=0.001):
-                raise ValueError('saved wall-time budget differs from the immutable plan')
-        else:
-            now = time.time()
-            wall_budget = {'plan_sha256': plan['sha256'], 'started_at_unix': now,
-                           'deadline_unix': now + plan['budget_hours']*3600}
-            atomic_json(budget_file, wall_budget)
+        if not resume:
+            snapshot(plan)
+        execution_identity, wall_budget = execution_record(run, plan, hardware, cpu_smoke=cpu_smoke, resume=resume)
+        if resume:
+            snapshot(plan)
         batch = min(plan['profile_config']['device_batch_candidates']) if cpu_smoke else hardware['selected_device_batch_size']
         env = dict(os.environ, **{k: str(v) for k, v in plan['environment'].items()})
         env.update(backend_env)
         env.update(NANOCHAT_BASE_DIR=str(run), NANOCHAT_DIR=plan['nanochat_dir'],
                    PACK_DIR=str(PACK), PYTHONNOUSERSITE='1',
-                   PYTHONPATH=os.pathsep.join([plan['nanochat_dir'], str(PACK), os.environ.get('PYTHONPATH', '')]))
+                   PYTHONPATH=os.pathsep.join([plan['nanochat_dir'], str(PACK)]))
         if cpu_smoke:
             env.update(CUDA_VISIBLE_DEVICES='', NANOCHAT_DTYPE='', TORCHDYNAMO_DISABLE='1')
         import sys

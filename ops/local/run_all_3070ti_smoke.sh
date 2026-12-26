@@ -46,7 +46,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-bash "$PACK_DIR/ops/local/install_nanochat_env.sh" --nanochat-dir "$NANOCHAT_DIR"
+bash "$PACK_DIR/ops/local/install_nanochat_env.sh" --with-sft --nanochat-dir "$NANOCHAT_DIR"
 bash "$PACK_DIR/ops/local/build_smoke_corpus.sh" --nanochat-dir "$NANOCHAT_DIR" --base-dir "$NANOCHAT_BASE_DIR"
 bash "$PACK_DIR/ops/local/train_tokenizer_smoke.sh" --nanochat-dir "$NANOCHAT_DIR" --base-dir "$NANOCHAT_BASE_DIR"
 cd "$NANOCHAT_DIR"

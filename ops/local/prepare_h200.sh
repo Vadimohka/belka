@@ -47,6 +47,12 @@ from tools.training_artifacts import inside,positive
 inside(sys.argv[1]); base=inside(sys.argv[2])
 positive(int(sys.argv[3]), 'workers', integer=True); positive(int(sys.argv[4]), 'max_chars', integer=True)
 if (base/'.belka_bundle').exists(): raise SystemExit('Use a fresh prepared directory; historical bundle retained.')
+required = ('data_release/open_corpus_bundle/BUNDLE_MANIFEST.json',
+            'seed_sft/sft_v8_train.be.jsonl', 'seed_sft/sft_v8_val.be.jsonl',
+            'eval/strict_holdout_quality_control_v2.be.jsonl')
+absent = [name for name in required if not Path(name).is_file()]
+if absent:
+    raise SystemExit('Missing local training inputs. For a code-only checkout use bash owner.sh doctor.\n'+'\n'.join(absent))
 if sys.argv[5]=='0':
     missing=[r['path'] for r in json.loads(Path('configs/h200_local_sources.json').read_text())['files'] if not Path(r['path']).is_file()]
     if missing: raise SystemExit('Missing pinned local inputs (transfer data_input, transfer prepared data, or explicitly choose --curated-only):\n'+'\n'.join(missing))

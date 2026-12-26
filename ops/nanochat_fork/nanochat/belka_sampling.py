@@ -41,27 +41,30 @@ def _penalized_logits(logits, generated_tokens, penalty, window):
         return logits
     if len(generated_tokens) != logits.size(0):
         raise ValueError('generated token history must contain one row per logit row')
-    # Never modify the model's logits, including expanded views from prefill.
-    scores = logits.clone()
-    if scores.dtype in (torch.float16, torch.bfloat16):
-        scores = scores.float()
+    # Validate on the host and transfer a single set of distinct (row, id)
+    # pairs. A per-row overflow check would synchronize the GPU for every row.
+    rows, tokens = [], []
     for row, history in enumerate(generated_tokens):
         recent = list(history)[-window:]
         if any(token is not None and (type(token) is not int or not 0 <= token < logits.size(-1))
                for token in recent):
             raise ValueError('generated history contains an invalid token ID')
         unique = sorted({token for token in recent if token is not None})
-        if not unique:
-            continue
-        indices = torch.tensor(unique, dtype=torch.long, device=logits.device)
-        values = scores[row, indices]
-        overflow = torch.isfinite(values) & (values < torch.finfo(scores.dtype).min / penalty)
-        if bool(overflow.any()):
-            if scores.dtype == torch.float64:
-                raise ValueError('repetition penalty overflows logit precision')
-            scores = scores.double()
-            values = scores[row, indices]
-        scores[row, indices] = torch.where(values >= 0, values / penalty, values * penalty)
+        rows.extend([row] * len(unique))
+        tokens.extend(unique)
+    # Never modify the model's logits, including expanded views from prefill.
+    scores = logits.float() if logits.dtype in (torch.float16, torch.bfloat16) else logits.clone()
+    if not tokens:
+        return scores
+    indices = torch.tensor([rows, tokens], dtype=torch.long, device=logits.device).unbind(0)
+    values = scores[indices]
+    overflow = torch.isfinite(values) & (values < torch.finfo(scores.dtype).min / penalty)
+    if bool(overflow.any()):
+        if scores.dtype == torch.float64:
+            raise ValueError('repetition penalty overflows logit precision')
+        scores = scores.double()
+        values = scores[indices]
+    scores[indices] = torch.where(values >= 0, values / penalty, values * penalty)
     return scores
 
 
@@ -69,8 +72,7 @@ def _probabilities(values, temperature, min_p):
     # A very small positive temperature can overflow division; center in FP64
     # only then. This checked path is used only when controls are enabled.
     scaled = values / temperature
-    if bool(torch.isnan(scaled).any() or torch.isposinf(scaled).any()
-            or not torch.isfinite(scaled).any(dim=-1).all()):
+    if not torch.isfinite(scaled.amax(dim=-1)).all():
         wide = values.double()
         scaled = (wide - wide.amax(dim=-1, keepdim=True)) / temperature
     probabilities = F.softmax(scaled, dim=-1)
@@ -117,8 +119,8 @@ preserve native top-k/softmax/multinomial order and per-request RNG consumption.
     if (not isinstance(logits, torch.Tensor) or logits.ndim != 2
             or min(logits.shape) < 1 or not logits.is_floating_point()):
         raise ValueError('logits must be a nonempty floating-point (batch, vocabulary) tensor')
-    if bool(torch.isnan(logits).any() or torch.isposinf(logits).any()
-            or not torch.isfinite(logits).any(dim=-1).all()):
+    # A row maximum is nonfinite exactly for NaN, +inf, or all -inf.
+    if not torch.isfinite(logits.amax(dim=-1)).all():
         raise ValueError('logits contain NaN, positive infinity, or an all-masked row')
     scores = _penalized_logits(logits, generated_tokens, repetition_penalty, repetition_window)
     if temperature == 0:

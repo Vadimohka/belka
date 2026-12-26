@@ -79,7 +79,9 @@ if [[ -L "$NANOCHAT_BASE_DIR/tokenizer" || -e "$NANOCHAT_BASE_DIR/tokenizer/toke
   echo "ERROR: refusing to replace an existing tokenizer; prepare a fresh base directory" >&2
   exit 2
 fi
-bash "$PACK_DIR/ops/local/install_nanochat_env.sh" --nanochat-dir "$NANOCHAT_DIR"
+installer=(--nanochat-dir "$NANOCHAT_DIR")
+if (( SFT_ITERS > 0 )); then installer+=(--with-sft); fi
+bash "$PACK_DIR/ops/local/install_nanochat_env.sh" "${installer[@]}"
 
 cd "$NANOCHAT_DIR"
 source .venv/bin/activate

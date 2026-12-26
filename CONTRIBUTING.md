@@ -11,6 +11,12 @@ Thanks for your interest in Belka, a from-scratch Belarusian LLM research projec
   training base.
 - **Reproducibility.** Changes should keep a clean clone green.
 
+## Checking a software-only installation
+
+Run `bash owner.sh doctor` and `bash ops/local/test_offline.sh` with the installed
+runtime. This selects CPU tests that can run without datasets or training.
+The full suite below includes training steps and tests that require bundled data.
+
 ## Getting started
 
 ```bash

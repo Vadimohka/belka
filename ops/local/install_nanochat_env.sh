@@ -9,9 +9,7 @@ NANOCHAT_GIT_REF="${NANOCHAT_GIT_REF:-92d63d4e8bb4df75c3b71618f31ddde2378b2bcd}"
 NANOCHAT_GIT_URL="${NANOCHAT_GIT_URL:-https://github.com/karpathy/nanochat.git}"
 DRY_RUN=0
 SKIP_GIT_PULL=0
-SKIP_RUST=0
-INIT_SUBMODULES=0
-REQUIRE_LOCAL_RUSTBPE=0
+WITH_SFT=0
 CPU_ONLY=0
 
 usage() {
@@ -23,9 +21,8 @@ Options:
   --git-ref REF             ref resolving to the hash-locked supported upstream (default: pinned 92d63d4)
   --base-dir PATH           NANOCHAT_BASE_DIR (default: $PACK_DIR/.workspace/nanochat_base)
   --skip-git-pull           do not fetch/pull an existing git checkout
-  --init-submodules         run git submodule update only inside a real git checkout
-  --skip-rust               skip rustup/local rustbpe checks; use installed Python package
-  --require-local-rustbpe   fail if rustbpe/Cargo.toml build is unavailable
+  --with-sft                Also build and validate local v9 SFT for legacy launchers.
+                            Default installs software only. No corpus access or training.
   --cpu                     install nanochat without the gpu extra
   --dry-run                 print major actions without executing them
 EOF
@@ -44,9 +41,8 @@ while [[ $# -gt 0 ]]; do
     --git-ref) require_value "$@"; export NANOCHAT_GIT_REF="$2"; shift 2 ;;
     --base-dir) require_value "$@"; export NANOCHAT_BASE_DIR="$2"; shift 2 ;;
     --skip-git-pull) SKIP_GIT_PULL=1; shift ;;
-    --init-submodules) INIT_SUBMODULES=1; shift ;;
-    --skip-rust) SKIP_RUST=1; shift ;;
-    --require-local-rustbpe) REQUIRE_LOCAL_RUSTBPE=1; shift ;;
+    --with-sft) WITH_SFT=1; shift ;;
+    --skip-rust) shift ;; # Older commands used this for the locked rustbpe wheel.
     --cpu) CPU_ONLY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -69,9 +65,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 run() {
   echo "+ $*"
-  if [[ "$DRY_RUN" != "1" ]]; then
-    "$@"
-  fi
+  "$@"
 }
 
 ensure_cmd() {
@@ -87,12 +81,12 @@ if [[ -f "$NANOCHAT_DIR/scripts/chat_sft.py" ]]; then
 elif command -v git >/dev/null 2>&1; then
   echo "OK: git found for cloning nanochat."
 elif command -v curl >/dev/null 2>&1; then
+  ensure_cmd unzip
   echo "OK: git not found; will download nanochat zip via curl instead."
 else
   echo "ERROR: neither git nor curl is available; cannot obtain nanochat." >&2
   exit 1
 fi
-ensure_cmd curl
 ensure_cmd python3
 
 USE_UV=1
@@ -103,35 +97,30 @@ fi
 
 mkdir -p "$(dirname "$NANOCHAT_DIR")" "$NANOCHAT_BASE_DIR"
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  echo "DRY-RUN: would prepare nanochat at $NANOCHAT_DIR"
-else
-  if [[ ! -e "$NANOCHAT_DIR" ]]; then
-    if command -v git >/dev/null 2>&1; then
-      git clone "$NANOCHAT_GIT_URL" "$NANOCHAT_DIR"
-    else
-      echo "git not found; downloading nanochat zip to $DOWNLOAD_DIR"
-      mkdir -p "$DOWNLOAD_DIR"
-      NANOCHAT_ZIP_URL="${NANOCHAT_GIT_URL%.git}/archive/${NANOCHAT_GIT_REF}.zip"
-      curl -LsSf "$NANOCHAT_ZIP_URL" -o "$DOWNLOAD_DIR/nanochat.zip"
-      unzip -q "$DOWNLOAD_DIR/nanochat.zip" -d "$TMPDIR"
-      mv "$TMPDIR/nanochat-${NANOCHAT_GIT_REF}" "$NANOCHAT_DIR"
-    fi
-  elif [[ -d "$NANOCHAT_DIR/.git" && "$SKIP_GIT_PULL" != "1" ]]; then
-    git -C "$NANOCHAT_DIR" fetch --all --tags
-  elif [[ ! -d "$NANOCHAT_DIR/.git" && ! -f "$NANOCHAT_DIR/scripts/chat_sft.py" ]]; then
-    echo "ERROR: $NANOCHAT_DIR exists but is not a nanochat checkout." >&2
-    exit 1
+if [[ ! -e "$NANOCHAT_DIR" ]]; then
+  if command -v git >/dev/null 2>&1; then
+    git init -q "$NANOCHAT_DIR"
+    git -C "$NANOCHAT_DIR" remote add origin "$NANOCHAT_GIT_URL"
+    git -C "$NANOCHAT_DIR" fetch --depth 1 origin "$NANOCHAT_GIT_REF"
+  else
+    echo "git not found; downloading nanochat zip to $DOWNLOAD_DIR"
+    mkdir -p "$DOWNLOAD_DIR"
+    NANOCHAT_ZIP_URL="${NANOCHAT_GIT_URL%.git}/archive/${NANOCHAT_GIT_REF}.zip"
+    curl -LsSf "$NANOCHAT_ZIP_URL" -o "$DOWNLOAD_DIR/nanochat.zip"
+    unzip -q "$DOWNLOAD_DIR/nanochat.zip" -d "$TMPDIR"
+    mv "$TMPDIR/nanochat-${NANOCHAT_GIT_REF}" "$NANOCHAT_DIR"
   fi
+elif [[ -d "$NANOCHAT_DIR/.git" && "$SKIP_GIT_PULL" != "1" ]]; then
+  git -C "$NANOCHAT_DIR" fetch origin "$NANOCHAT_GIT_REF"
+elif [[ ! -d "$NANOCHAT_DIR/.git" && ! -f "$NANOCHAT_DIR/scripts/chat_sft.py" ]]; then
+  echo "ERROR: $NANOCHAT_DIR exists but is not a nanochat checkout." >&2
+  exit 1
 fi
 
 cd "$NANOCHAT_DIR"
-if [[ -d .git && "$DRY_RUN" != "1" ]]; then
-  git checkout "$NANOCHAT_GIT_REF"
+if [[ -d .git ]]; then
+  git checkout --detach "$NANOCHAT_GIT_REF"
   # No git pull on a pinned detached commit; updates require a reviewed lock.
-  if [[ "$INIT_SUBMODULES" == "1" ]]; then
-    git submodule update --init --recursive
-  fi
 fi
 
 if [[ ! -x .venv/bin/python ]]; then
@@ -142,17 +131,6 @@ if [[ ! -x .venv/bin/python ]]; then
     .venv/bin/python -m ensurepip --upgrade || true
   fi
 fi
-if [[ "$DRY_RUN" != "1" ]]; then
-  if ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
-    echo "WARN: .venv has no pip; trying ensurepip, then recreating if needed."
-    .venv/bin/python -m ensurepip --upgrade || true
-    if ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
-      echo "ERROR: existing venv has no working pip. It was retained; repair it or select a fresh checkout." >&2
-      exit 1
-    fi
-  fi
-fi
-
 if [[ -f pyproject.toml ]]; then
   if [[ "$USE_UV" == "1" ]]; then
     if [[ "$CPU_ONLY" == "1" ]]; then
@@ -174,55 +152,23 @@ if [[ -f pyproject.toml ]]; then
   fi
 fi
 
-if [[ "$DRY_RUN" != "1" ]]; then
-  "$PYTHON" -m ensurepip --upgrade || true
-  "$PYTHON" -m pip install --upgrade pip setuptools wheel
+if [[ "$USE_UV" == 1 ]]; then
+  uv pip install --python "$PYTHON" -r "$PACK_DIR/requirements_pack.txt" -c "$PACK_DIR/constraints_pack_py310.txt"
+  uv pip check --python "$PYTHON"
+else
   "$PYTHON" -m pip install -r "$PACK_DIR/requirements_pack.txt" -c "$PACK_DIR/constraints_pack_py310.txt"
   "$PYTHON" -m pip check
 fi
 
-if [[ "$SKIP_RUST" != "1" ]]; then
-  if [[ -f "$NANOCHAT_DIR/rustbpe/Cargo.toml" ]]; then
-    echo "Found rustbpe/Cargo.toml; attempting local maturin build inside .venv."
-    if [[ "$DRY_RUN" != "1" ]]; then
-      "$PYTHON" -m pip install maturin
-      if ! "$PYTHON" -m maturin develop --release --manifest-path "$NANOCHAT_DIR/rustbpe/Cargo.toml"; then
-        if [[ "$REQUIRE_LOCAL_RUSTBPE" == "1" ]]; then
-          echo "ERROR: local rustbpe build failed and --require-local-rustbpe was set." >&2
-          exit 1
-        fi
-        echo "WARN: local rustbpe build failed; trying pip-installed rustbpe."
-        "$PYTHON" -m pip install rustbpe
-      fi
-    fi
-  else
-    echo "WARN: rustbpe/Cargo.toml not found; not running maturin and not running git submodule commands in archives."
-    if [[ "$REQUIRE_LOCAL_RUSTBPE" == "1" ]]; then
-      echo "ERROR: --require-local-rustbpe set but rustbpe/Cargo.toml is missing." >&2
-      exit 1
-    fi
-    if [[ "$DRY_RUN" != "1" ]]; then
-      if ! "$PYTHON" - <<'PY' >/dev/null 2>&1
-import rustbpe
-PY
-      then
-        "$PYTHON" -m pip install rustbpe
-      fi
-    fi
-  fi
-fi
-
-if [[ "$DRY_RUN" != "1" ]]; then
-  # The hash-locked overlay owns tasks/customjson.py, scripts/chat_web.py,
-  # nanochat/ui.html, nanochat/logo.svg and the tested execution contracts.
-  # Unknown local changes are never overwritten by ad-hoc cp/text replacement.
-  "$PYTHON" "$PACK_DIR/ops/local/patch_nanochat_runtime.py" --nanochat-dir "$NANOCHAT_DIR"
+# Single installer for tasks/customjson.py, scripts/chat_web.py, nanochat/ui.html,
+# nanochat/logo.svg and the Python runtime. Never populate SFT implicitly.
+"$PYTHON" "$PACK_DIR/ops/local/patch_nanochat_runtime.py" --nanochat-dir "$NANOCHAT_DIR"
+checks=(--nanochat-dir "$NANOCHAT_DIR" --pack-dir "$PACK_DIR" --require-dtype-patch)
+if [[ "$WITH_SFT" == 1 ]]; then
   "$PYTHON" "$PACK_DIR/tools/build_sft_mix.py" --pack-dir "$PACK_DIR" --base-dir "$NANOCHAT_BASE_DIR"
-  "$PYTHON" "$PACK_DIR/ops/local/verify_nanochat_patch.py" --nanochat-dir "$NANOCHAT_DIR" --base-dir "$NANOCHAT_BASE_DIR" --pack-dir "$PACK_DIR" --require-dtype-patch
+  checks+=(--base-dir "$NANOCHAT_BASE_DIR")
+else
+  checks+=(--runtime-only)
 fi
-
-echo "OK: nanochat environment ready"
-echo "OK: NANOCHAT_DIR=$NANOCHAT_DIR"
-echo "OK: NANOCHAT_BASE_DIR=$NANOCHAT_BASE_DIR"
-echo "OK: NANOCHAT_DTYPE=$NANOCHAT_DTYPE"
-echo "OK: W&B disabled for unattended runs"
+"$PYTHON" "$PACK_DIR/ops/local/verify_nanochat_patch.py" "${checks[@]}"
+echo "OK: nanochat environment ready at $NANOCHAT_DIR"

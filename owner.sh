@@ -12,7 +12,8 @@ Belka Owner CLI v${VERSION}
 Usage: bash owner.sh <command>
 
 Commands:
-  status            Show canonical state
+  doctor            Check installed code and CPU inference offline, inspect disk and GPU inventory
+  status            Show historical canonical state
   qc                Run QC pipeline (39, 40, 41, 43)
   integrity         Run repo integrity audit (44)
   cleanup-dry-run   Run cleanup dry-run (45)
@@ -76,7 +77,7 @@ for a in d['blocked_actions']:
             cat "$CANONICAL_JSON"
         fi
     else
-        echo "Canonical state not found. Run integrity audit first: bash owner.sh integrity"
+        echo "Historical reports are absent. Check the installed software with bash owner.sh doctor."
         return 1
     fi
     echo ""
@@ -163,6 +164,16 @@ cmd_corpus_plan() {
 check_no_training
 
 case "${1:-}" in
+    doctor)
+        shift
+        runtime="${NANOCHAT_DIR:-$SCRIPT_DIR/.workspace/nanochat}"
+        py="${BELKA_PYTHON:-$runtime/.venv/bin/python}"
+        if [[ -z "${BELKA_PYTHON:-}" && ! -x "$py" && -x "$SCRIPT_DIR/.venv/bin/python" ]]; then
+          py="$SCRIPT_DIR/.venv/bin/python"
+        fi
+        [[ -x "$py" ]] || { echo "Missing Python at $py. Set BELKA_PYTHON or install the runtime." >&2; exit 2; }
+        exec "$py" -B tools/runtime_check.py --nanochat-dir "$runtime" "$@"
+        ;;
     status)          cmd_status ;;
     qc)              cmd_qc ;;
     integrity)       cmd_integrity ;;

@@ -1,30 +1,28 @@
-# Belka fork files for nanochat
+# Belka runtime overlay
 
-Canonical copies of the nanochat files Belka maintains on top of upstream
-`karpathy/nanochat` (pinned commit in `ops/local/install_nanochat_env.sh`).
-`ops/local/install_nanochat_env.sh` copies these over the fresh upstream
-checkout after `git checkout`, then runs the patchers:
+Edit the sources here and the patch logic under `ops/local/`. The generated
+checkout in `.workspace/nanochat` is disposable only if all local edits and
+artifacts are backed up. Preserve its `.belka-originals` for verification.
 
-- `tasks/customjson.py` — JSONL conversation task used by `scripts/chat_sft_be.py`
-  (upstream never had it; Belka addition).
-- `scripts/chat_web.py` — chat web UI server, deleted upstream on 2026-07-03
-  ("remove UI bloat") but still used by `ops/local/run_chat_web.sh`.
-- `nanochat/ui.html`, `nanochat/logo.svg` — Branded web assets served by
-  `chat_web.py` (BELKA wordmark, not nanochat).
+`configs/nanochat_upstream.json` pins the upstream revision, Python modules,
+`pyproject.toml` and `uv.lock`. The installer delegates to
+`ops/local/patch_nanochat_runtime.py`, which builds the overlay, checks for
+unrecognized edits and writes `BELKA_RUNTIME_MANIFEST.json`. Dtype selection
+uses the shared runtime policy. The generated engine, checkpoint loader,
+dataloader, loss and SFT scripts all participate in the same verification.
 
-Patcher-applied fork changes (not file copies, because the upstream file keeps
-evolving):
+To refresh an installed checkout after **reviewed** changes, run from the project root
 
-- `nanochat/common.py` — `print_banner()` replaced with the BELKA wordmark by
-  `ops/local/patch_nanochat_branding.py` (marker `BELKA_BRANDING_BANNER`).
-- `scripts/chat_sft_be.py` — generated from upstream `chat_sft.py` by
-  `ops/local/patch_nanochat_for_belarusian.py` (Belarusian-only SFT mixture +
-  `BELKA_DISABLE_GENERIC_EVALS` gate).
-- `nanochat/engine.py`, `nanochat/flash_attention.py` — fp16 dtype guards by
-  `ops/local/patch_nanochat_dtype_fp16.py` (no-ops on bf16 hardware).
+```bash
+runtime="${NANOCHAT_DIR:-$PWD/.workspace/nanochat}"
+py="${BELKA_PYTHON:-$runtime/.venv/bin/python}"
+"$py" ops/local/patch_nanochat_runtime.py --nanochat-dir "$runtime"
+"$py" ops/local/verify_nanochat_patch.py --nanochat-dir "$runtime" --runtime-only --require-dtype-patch
+bash owner.sh doctor
+bash ops/local/test_offline.sh
+```
 
-When upstream syncs happen: refresh the copies here from the updated workspace
-(or edit here and copy into `.workspace/nanochat/`), re-run all patchers, and
-run `ops/local/verify_nanochat_patch.py` — it checks branding, the SFT gate,
-and the dtype guards end to end. `tests/test_h200_policy.py::test_fork_files_match_workspace_when_present`
-fails if the two copies drift.
+Verification regenerates the expected outputs from the original locked sources
+in a temporary directory. If originals are missing or a local edit is detected,
+preserve the checkout and install into a fresh directory. A runtime change
+invalidates existing plans and hardware measurements.

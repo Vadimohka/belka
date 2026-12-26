@@ -8,6 +8,13 @@ model → base pretraining → Belarusian-only SFT → language-lock evaluation.
 > not a production model. The historical corpus bundle is published in this repository;
 > the expanded H200 corpus is prepared locally and transferred separately with checksums.
 
+## Check the software without datasets
+
+On an installed checkout, run `bash owner.sh doctor` and
+`bash ops/local/test_offline.sh`. For a new CPU environment, install with
+`bash ops/local/install_nanochat_env.sh --cpu`. This downloads code and packages only.
+See the [offline guide in Russian](docs/UPGRADE_RU.md) for scope and limitations.
+
 ## Mission
 
 Make a **reproducible, auditable** path to a Belarusian LLM — useful to NLP researchers,
@@ -45,9 +52,9 @@ clean data → new train-only BPE → `plan/check` → measured hardware `probe`
 `execute/resume`. See [the H200 runbook](docs/H200_TRAINING.md).
 Hardware acceptance awaits the GPU; CPU tests do not establish model quality.
 
-The prepared local H200 corpus now has **3,274,476 train / 48,740 validation
+The October 6, 2026 report recorded **3,274,476 train / 48,740 validation
 documents**. A fresh train-only BPE32768 counts **1,635,285,758 train tokens**
-and **17,977,093 validation tokens**, including BOS. The final CPU suite passes
+and **17,977,093 validation tokens**, including BOS. That revision passed
 **1,545 tests with no skips**. See the [data manifest](reports/data/H200_DATA_PREPARATION.json),
 [token census](reports/data/H200_TOKENIZER_PREPARATION.json), and
 [remediation evidence](reports/audits/H200_REMEDIATION_2026-10-06.json).
@@ -81,7 +88,7 @@ server has one full H200 141 GB, an estimated 8 vCPUs, 64 GB RAM and 500 GB free
 CPU/RAM have not been measured on H200; disk includes a conservative checkpoint reserve.
 The commands below are for rebuilding data from sources.
 
-`ops/local/quickstart.sh` now prepares verified inputs without starting training.
+**Data preparation.** Both `ops/local/quickstart.sh` and `prepare_h200.sh` acquire BelarusianGLUE and train a BPE tokenizer.
 Expanded preparation requires the pinned local files in `configs/h200_local_sources.json`;
 `--curated-only` explicitly selects the smaller published source bundle.
 

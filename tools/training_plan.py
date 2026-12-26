@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -13,11 +15,16 @@ from tools.training_artifacts import (PACK, atomic_json, digest, file_hash, insi
 
 SCHEMA = 'belka-single-h200-plan-v1'
 HARDWARE_SCHEMA = 'belka-h200-probe-v1'
+BASE_HORIZON_POLICY = 'actual-v1'
+PROBE_STEPS = 3
+TIME_MARGIN = 1.35
+CHECKPOINT_BYTES_PER_PARAMETER = 16 * 18
 
 
 def implementation_identity():
     paths = ('tools/training_plan.py', 'tools/training_artifacts.py',
-             'tools/execute_training_plan.py', 'tools/h200_probe.py', 'tools/attention_backend.py', 'tools/provenance.py')
+             'tools/execute_training_plan.py', 'tools/h200_probe.py', 'tools/attention_backend.py', 'tools/provenance.py',
+             'data_pipeline/h200_evidence.py', 'ops/local/run_belka_h200_maxquality.sh')
     return {name: file_hash(PACK/name) for name in paths}
 
 
@@ -46,17 +53,33 @@ def load_profile(name, path=PACK/'configs/profiles_h200.yaml'):
 
 
 def runtime_identity(runtime):
-    manifest = read_json(runtime/'BELKA_RUNTIME_MANIFEST.json')
-    if manifest.get('schema') != 'belka-runtime-v1' or not manifest.get('files'):
-        raise ValueError('runtime has not been installed with the verified Belka overlay')
-    for name, sha in manifest['files'].items():
-        p = runtime/name
-        if not p.resolve().is_relative_to(runtime) or file_hash(p) != sha:
-            raise ValueError(f'runtime drift: {name}')
-    for name, sha in manifest.get('pack_inputs', {}).items():
-        if file_hash(PACK/name) != sha:
-            raise ValueError(f'runtime overlay is stale: {name}; reinstall/reapply before planning')
-    return file_hash(runtime/'BELKA_RUNTIME_MANIFEST.json')
+    from ops.local.patch_nanochat_runtime import install
+    runtime = Path(runtime).resolve(strict=True)
+    path = runtime/'BELKA_RUNTIME_MANIFEST.json'
+    # Verify every output against the independently rebuilt overlay. Read back
+    # with strict JSON parsing so duplicate fields cannot change its meaning.
+    if install(runtime, verify_only=True) != read_json(path):
+        raise ValueError('runtime manifest changed while checking the overlay')
+    return file_hash(path)
+
+
+def verify_interpreter(python):
+    """The operator chooses the venv. A plan can only confirm that choice."""
+    requested = python_executable(python)
+    running = Path(sys.executable)
+    # Do not resolve the final symlink: two venvs can share one base interpreter.
+    if (str(requested) != python or requested.parent.resolve() != running.parent.resolve()
+            or requested.name != running.name):
+        raise ValueError('plan Python differs from the active interpreter. Set BELKA_PYTHON '
+                         'to the trusted environment used for planning')
+
+
+def verify_tokenizer_runtime(runtime, assets, canonical, profile):
+    for name, sha in assets['tokenizer_runtime_sha256'].items():
+        if file_hash(inside(runtime/name, root=runtime, exists=True)) != sha:
+            raise ValueError('tokenizer runtime differs from the one used for BPE/census')
+    if canonical != 'smoke' and assets['vocab_size'] != profile['tokenizer_vocab_size']:
+        raise ValueError('prepared vocabulary differs from profile')
 
 
 def prepared_assets(base, *, data_report=None):
@@ -187,6 +210,28 @@ def budgets(profile, assets, *, base_iterations=None, epochs=None, sft_iteration
     }
 
 
+def model_config(profile, vocab_size):
+    """Use one shape definition for planning, verification and the offline inventory."""
+    dimension = math.ceil(profile['depth'] * profile['aspect_ratio'] / profile['head_dim']) * profile['head_dim']
+    heads = dimension // profile['head_dim']
+    return dict(sequence_len=profile['max_seq_len'], vocab_size=vocab_size, n_layer=profile['depth'],
+                n_embd=dimension, n_head=heads, n_kv_head=heads, window_pattern=profile['window_pattern'])
+
+
+def parameter_count(model):
+    """Pinned GPT shape, including untied embeddings, value gates and smear.
+
+    Keep hardware report verification independent of imports of CUDA kernels.
+    The offline doctor compares this with the actual GPT on the meta device.
+    """
+    layers, width = model['n_layer'], model['n_embd']
+    vocab = ((model['vocab_size'] + 63) // 64) * 64
+    kv_width = (width // model['n_head']) * model['n_kv_head']
+    blocks = layers * (10 * width * width + 2 * width * kv_width)
+    value_embeddings = ((layers + 1) // 2) * (vocab * kv_width + 12 * model['n_kv_head'])
+    return 2 * vocab * width + blocks + value_embeddings + 2 * layers + 26
+
+
 def create_plan(args):
     runtime = inside(args.nanochat_dir, exists=True)
     base = inside(args.base_dir, exists=True)
@@ -199,28 +244,21 @@ def create_plan(args):
         profile['device_batch_candidates'] = [args.device_batch_size]
     runtime_sha = runtime_identity(runtime)
     assets = prepared_assets(base, data_report=args.data_report)
-    for name, sha in assets['tokenizer_runtime_sha256'].items():
-        if file_hash(inside(runtime/name, exists=True)) != sha:
-            raise ValueError('tokenizer runtime differs from the one used for BPE/census')
-    if canonical != 'smoke' and assets['vocab_size'] != profile['tokenizer_vocab_size']:
-        raise ValueError('prepared vocabulary differs from profile; explicitly train a new tokenizer')
+    verify_tokenizer_runtime(runtime, assets, canonical, profile)
     steps = budgets(profile, assets, base_iterations=args.base_iterations, epochs=args.epochs,
                     sft_iterations=args.sft_iterations, sft_epochs=args.sft_epochs, skip_sft=args.skip_sft)
     hours = positive(args.budget_hours, 'budget_hours')
-    dimension = math.ceil(profile['depth'] * profile['aspect_ratio'] / profile['head_dim']) * profile['head_dim']
     plan = {
         'schema': SCHEMA, 'requested_profile': args.profile, 'profile': canonical,
         'model_tag': tag, 'world_size': 1, 'precision': 'bfloat16',
+        'horizon_policy': BASE_HORIZON_POLICY,
         'nanochat_dir': str(runtime), 'prepared_base': str(base), 'run_base': str(base/'runs'/tag),
         'python': str(python_executable(args.python or runtime/'.venv/bin/python')),
         'runtime_manifest_sha256': runtime_sha,
         'profile_file_sha256': file_hash(PACK/'configs/profiles_h200.yaml'),
         'entrypoint_sha256': file_hash(Path(__file__)),
         'implementation_sha256': implementation_identity(),
-        'model': {'sequence_len': profile['max_seq_len'], 'vocab_size': assets['vocab_size'],
-                  'n_layer': profile['depth'], 'n_embd': dimension,
-                  'n_head': dimension // profile['head_dim'], 'n_kv_head': dimension // profile['head_dim'],
-                  'window_pattern': profile['window_pattern']},
+        'model': model_config(profile, assets['vocab_size']),
         'profile_config': profile, 'assets': assets, 'budgets': steps,
         'budget_hours': hours, 'memory_fraction': config['target']['memory_fraction'],
         'environment': config['common_env'],
@@ -235,17 +273,115 @@ def create_plan(args):
     return signed_document(plan)
 
 
+def verify_h200(identity):
+    """Apply the same full-device requirement to live and recorded devices."""
+    name, uid = identity['name'], identity['uuid']
+    memory = positive(identity['memory_bytes'], 'GPU memory', integer=True)
+    cc = identity['compute_capability']
+    if (not isinstance(name, str) or not re.search(r'\bH200\b', name, re.I) or 'MIG' in name.upper()
+            or not isinstance(uid, str) or not uid or uid.upper().startswith('MIG-')
+            or memory < 120_000_000_000 or not isinstance(cc, list) or len(cc) != 2
+            or any(type(n) is not int or n < 0 for n in cc) or cc[0] < 9):
+        raise ValueError(f'expected a full H200 without MIG, found {name} with {memory} bytes')
+
+
+def verify_measurement(row, plan, identity, backend):
+    """Check all measured candidates, including those above the memory limit."""
+    base = row['mode'] == 'base'
+    b = plan['budgets']
+    sequence = plan['model']['sequence_len'] if base else b['sft_max_seq_len']
+    total = plan['profile_config']['total_batch_size'] if base else b['sft_total_batch_size']
+    limit = int(identity['memory_bytes'] * plan['memory_fraction'])
+    expected = dict(plan_sha256=plan['sha256'], hardware=identity, model_config=plan['model'],
+                    compute_dtype='torch.bfloat16', attention_backend=backend, attention=backend['attention'],
+                    optimizer='MuonAdamW', random_initial_weights=True, global_batch_tokens=total,
+                    sequence=sequence, gradient_accumulation_steps=total // (row['batch'] * sequence),
+                    memory_limit_bytes=limit, measured_optimizer_steps=PROBE_STEPS)
+    if any(row.get(k) != v or type(row.get(k)) is not type(v) for k, v in expected.items()):
+        raise ValueError('probe measurement differs from planned model, device or optimizer workload')
+    peak = positive(row['peak_memory_bytes'], 'measured peak memory', integer=True)
+    if row['status'] != ('PASS' if peak <= limit else 'MEMORY_RESERVE_EXCEEDED'):
+        raise ValueError('probe result disagrees with the measured memory reserve')
+    for key in ('optimizer_step_seconds', 'measured_losses', 'supervised_tokens_per_step'):
+        if not isinstance(row.get(key), list) or len(row[key]) != PROBE_STEPS:
+            raise ValueError(f'incomplete probe measurements: {key}')
+    for seconds in row['optimizer_step_seconds']:
+        positive(seconds, 'optimizer step duration')
+    for loss in row['measured_losses']:
+        if type(loss) not in (int, float) or not math.isfinite(loss) or loss < 0:
+            raise ValueError('invalid measured loss')
+    for tokens in row['supervised_tokens_per_step']:
+        positive(tokens, 'measured token count', integer=True)
+        if tokens > total or (base and tokens != total):
+            raise ValueError('probe supervised token count differs from batch')
+    median = statistics.median(row['optimizer_step_seconds'])
+    speed = positive(row['tokens_per_second'], 'measured throughput')
+    if row.get('median_optimizer_step_seconds') != median or speed != total / median:
+        raise ValueError('probe throughput disagrees with optimizer timings')
+    if positive(row['parameters'], 'measured parameters', integer=True) != parameter_count(plan['model']):
+        raise ValueError('measured parameter count differs from the planned model')
+    positive(row['flops_per_token'], 'measured FLOPs per token')
+
+
+def probe_summary(plan, identity, backend, candidates, disk_free):
+    """Recompute a probe decision from its measurements without touching CUDA."""
+    verify_h200(identity)
+    if (not identity['torch'] or not identity['cuda'] or identity['torch'] != backend['torch']
+            or identity['cuda'] != backend['cuda'] or backend['compute_dtype'] != 'torch.bfloat16'
+            or backend['attention'] != ('FA3' if backend['kernel'] else 'SDPA')):
+        raise ValueError('probe backend differs from the GPU/software identity')
+    positive(disk_free, 'disk_free_bytes', integer=True)
+    if not isinstance(candidates, list) or not all(isinstance(row, dict) for row in candidates):
+        raise ValueError('expected a list of probe candidate measurements')
+    budgets = plan['budgets']
+    expected = {('base', batch) for batch in plan['profile_config']['device_batch_candidates']}
+    if not budgets['skip_sft']:
+        expected.add(('sft', budgets['sft_device_batch_size']))
+    base, sft, shapes = [], None, set()
+    for row in candidates:
+        key = (row['mode'], positive(row['batch'], 'probe batch', integer=True))
+        if key not in expected or row.get('plan_sha256') != plan['sha256']:
+            raise ValueError('unplanned or duplicate hardware candidate')
+        expected.remove(key)
+        if row.get('status') == 'OOM':
+            continue
+        verify_measurement(row, plan, identity, backend)
+        shapes.add((row['parameters'], row['flops_per_token']))
+        if row['status'] == 'PASS':
+            if row['mode'] == 'base':
+                base.append(row)
+            else:
+                sft = row
+    if expected or not base or (not budgets['skip_sft'] and sft is None) or len(shapes) != 1:
+        raise ValueError('incomplete or inconsistent base/SFT probe evidence')
+    best = max(base, key=lambda row: row['tokens_per_second'])
+    seconds = budgets['base_tokens'] / best['tokens_per_second']
+    if sft is not None:
+        seconds += budgets['sft_iterations'] * budgets['sft_total_batch_size'] / sft['tokens_per_second']
+    estimate = positive(TIME_MARGIN * seconds / 3600, 'estimated_training_hours')
+    reserve = best['parameters'] * CHECKPOINT_BYTES_PER_PARAMETER
+    within_budget = estimate <= plan['budget_hours'] and disk_free > reserve
+    return dict(status='PASS' if within_budget else 'BUDGET_EXCEEDED',
+                selected_device_batch_size=best['batch'], estimated_training_hours=estimate,
+                estimated_checkpoint_bytes=reserve, safety_multiplier=TIME_MARGIN,
+                estimate_is_measurement_based_not_a_guarantee=True, production_weights_written=False)
+
+
 def check_plan(plan, hardware=None):
     verify_document(plan, SCHEMA)
     model_tag(plan['model_tag'])
-    if plan['world_size'] != 1 or plan['precision'] != 'bfloat16':
+    if type(plan['world_size']) is not int or plan['world_size'] != 1 or plan['precision'] != 'bfloat16':
         raise ValueError('plan is not a single-H200 BF16 plan')
+    if plan.get('horizon_policy') != BASE_HORIZON_POLICY:
+        raise ValueError('base horizon policy differs from the trainer. Create a new plan')
+    verify_interpreter(plan['python'])
     runtime = inside(plan['nanochat_dir'], exists=True)
     base = inside(plan['prepared_base'], exists=True)
-    if str(base/'runs'/plan['model_tag']) != plan['run_base']:
+    if str(runtime) != plan['nanochat_dir'] or str(base) != plan['prepared_base']:
+        raise ValueError('runtime and prepared paths must be canonical')
+    if (str(base/'runs'/plan['model_tag']) != plan['run_base']
+            or str(inside(plan['run_base'])) != plan['run_base']):
         raise ValueError('run output path differs from model tag')
-    inside(plan['run_base'])
-    python_executable(plan['python'])
     if runtime_identity(runtime) != plan['runtime_manifest_sha256']:
         raise ValueError('runtime changed since planning')
     if file_hash(PACK/'configs/profiles_h200.yaml') != plan['profile_file_sha256'] or file_hash(Path(__file__)) != plan['entrypoint_sha256']:
@@ -269,14 +405,13 @@ def check_plan(plan, hardware=None):
         if selected['total_batch_size'] % (batch * selected['max_seq_len']):
             raise ValueError('planned microbatch does not divide global batch')
     b = plan['budgets']
+    if type(b['skip_sft']) is not bool:
+        raise ValueError('skip_sft must be a boolean')
     expected_budget = budgets(selected, plan['assets'], base_iterations=b['base_iterations'],
         sft_iterations=None if b['skip_sft'] else b['sft_iterations'], skip_sft=b['skip_sft'])
     if b != expected_budget:
         raise ValueError('plan budget was changed or is inconsistent')
-    dimension = math.ceil(selected['depth'] * selected['aspect_ratio'] / selected['head_dim']) * selected['head_dim']
-    expected_model = dict(sequence_len=selected['max_seq_len'], vocab_size=plan['assets']['vocab_size'],
-        n_layer=selected['depth'], n_embd=dimension, n_head=dimension//selected['head_dim'],
-        n_kv_head=dimension//selected['head_dim'], window_pattern=selected['window_pattern'])
+    expected_model = model_config(selected, plan['assets']['vocab_size'])
     if plan['model'] != expected_model:
         raise ValueError('model architecture differs from its selected profile')
     positive(plan['budget_hours'], 'budget_hours')
@@ -285,6 +420,7 @@ def check_plan(plan, hardware=None):
         raise ValueError('hardware memory reserve is required')
     if prepared_assets(base, data_report=plan['assets']['data_report']) != plan['assets']:
         raise ValueError('prepared data/tokenizer/SFT changed since planning')
+    verify_tokenizer_runtime(runtime, plan['assets'], canonical, selected)
     if hardware is not None:
         verify_document(hardware, HARDWARE_SCHEMA)
         if hardware.get('plan_sha256') != plan['sha256'] or hardware.get('status') != 'PASS':
@@ -294,40 +430,10 @@ def check_plan(plan, hardware=None):
         if backend.get('schema') != BACKEND_SCHEMA or backend.get('compute_dtype') != 'torch.bfloat16':
             raise ValueError('hardware report lacks a bound BF16 attention backend')
         verify_cache(inside(hardware['backend_cache'], exists=True), backend)
-        if hardware['selected_device_batch_size'] not in plan['profile_config']['device_batch_candidates']:
-            raise ValueError('unplanned hardware batch')
-        positive(hardware['estimated_training_hours'], 'estimated_training_hours')
-        positive(hardware['estimated_checkpoint_bytes'], 'estimated_checkpoint_bytes', integer=True)
-        if hardware['disk_free_bytes'] <= hardware['estimated_checkpoint_bytes']:
-            raise ValueError('hardware report has insufficient checkpoint space')
-        candidates = hardware.get('candidates', [])
-        measured = []
-        for mode in ('base', 'sft'):
-            if mode == 'sft' and plan['budgets']['skip_sft']:
-                continue
-            batch = hardware['selected_device_batch_size'] if mode == 'base' else plan['budgets']['sft_device_batch_size']
-            rows = [c for c in candidates if c.get('mode') == mode and c.get('batch') == batch]
-            if len(rows) != 1 or rows[0].get('status') != 'PASS':
-                raise ValueError('hardware report lacks measured base/SFT evidence')
-            row = rows[0]
-            expected_total = plan['profile_config']['total_batch_size'] if mode == 'base' else plan['budgets']['sft_total_batch_size']
-            expected_sequence = plan['model']['sequence_len'] if mode == 'base' else plan['budgets']['sft_max_seq_len']
-            if (row['hardware'] != hardware['hardware'] or row['compute_dtype'] != 'torch.bfloat16'
-                    or row['global_batch_tokens'] != expected_total or row['sequence'] != expected_sequence
-                    or row.get('attention_backend') != backend):
-                raise ValueError('hardware measurement used different precision, batch or device')
-            positive(row['tokens_per_second'], 'measured throughput')
-            positive(row['peak_memory_bytes'], 'measured peak memory', integer=True)
-            if row['peak_memory_bytes'] > hardware['hardware']['memory_bytes']*plan['memory_fraction']:
-                raise ValueError('measured memory reserve is insufficient')
-            measured.append(row)
-        base_seconds = plan['budgets']['base_tokens']/measured[0]['tokens_per_second']
-        sft_seconds = 0 if plan['budgets']['skip_sft'] else (plan['budgets']['sft_iterations']*
-            plan['budgets']['sft_total_batch_size']/measured[1]['tokens_per_second'])
-        if not math.isclose(hardware['estimated_training_hours'], 1.35*(base_seconds+sft_seconds)/3600, rel_tol=1e-10):
-            raise ValueError('time estimate disagrees with measured throughput')
-        if hardware['estimated_training_hours'] > plan['budget_hours']:
-            raise ValueError('measured estimate exceeds time budget; make a smaller explicit plan')
+        expected = probe_summary(plan, hardware['hardware'], backend, hardware['candidates'],
+                                 hardware['disk_free_bytes'])
+        if any(hardware.get(k) != v or type(hardware.get(k)) is not type(v) for k, v in expected.items()):
+            raise ValueError('hardware decision disagrees with measured batch, time or disk budget')
     return {'status': 'PASS', 'plan_sha256': plan['sha256'],
             'software_and_artifacts_verified': True, 'hardware_verified': hardware is not None,
             'production_launch_ready': hardware is not None}
@@ -367,10 +473,11 @@ def main():
         else:
             plan = read_json(inside(args.plan, exists=True))
             hardware = read_json(inside(args.hardware_report, exists=True)) if args.hardware_report else None
-            result = check_plan(plan, hardware)
             if args.command == 'execute':
                 from tools.execute_training_plan import execute
                 result = execute(plan, hardware, resume=args.resume, cpu_smoke=args.allow_cpu_smoke)
+            else:
+                result = check_plan(plan, hardware)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         p.exit(2, f'ERROR: {exc}\n')

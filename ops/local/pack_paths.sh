@@ -4,6 +4,12 @@ set -euo pipefail
 # Set BELKA_PATHS_CREATE=0 for read-only guards and installer dry runs.
 PACK_DIR="${PACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 PACK_DIR="$(cd -- "$PACK_DIR" && pwd -P)"
+# macOS exports its system temp directory in every shell. Use the private
+# workspace default in that case, while still rejecting other external paths.
+if [[ "${OSTYPE:-}" == darwin* && -n "${TMPDIR:-}" ]] &&
+    [[ "$TMPDIR" == "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" ]]; then
+  unset TMPDIR
+fi
 # shellcheck disable=SC1090
 source "$PACK_DIR/configs/path_policy.env"
 
@@ -18,10 +24,26 @@ _belka_prepare_paths() {
     printf 'ERROR: BELKA_PATHS_CREATE must be 0 or 1\n' >&2
     return 2
   fi
-  # GNU realpath -m also resolves existing symlink prefixes of missing paths.
+  # Resolve all prefixes, including symlinks to missing destinations, in
+  # one process. BSD realpath lacks -m and spawning Python per path is slow.
+  local paths=() normalized
   for name in "${_BELKA_PATH_VARIABLES[@]}"; do
     value="${!name}"
-    resolved="$(realpath -m -- "$value")" || return 2
+    if [[ -z "$value" || "$value" == *$'\n'* ]]; then
+      printf 'ERROR: invalid path for %s\n' "$name" >&2
+      return 2
+    fi
+    paths+=("$value")
+  done
+  normalized="$(python3 -c 'from pathlib import Path
+import sys
+for value in sys.argv[1:]:
+    path = str(Path(value).resolve())
+    if "\n" in path:
+        raise ValueError("newline in resolved path")
+    print(path)' "${paths[@]}")" || return 2
+  for name in "${_BELKA_PATH_VARIABLES[@]}"; do
+    IFS= read -r resolved || return 2
     case "$resolved" in
       "$PACK_DIR"/*) ;;
       *) printf 'ERROR: %s escapes PACK_DIR (or equals its root): %s\n' "$name" "$resolved" >&2; return 2 ;;
@@ -32,7 +54,7 @@ _belka_prepare_paths() {
     fi
     printf -v "$name" '%s' "$resolved"
     export "$name"
-  done
+  done <<< "$normalized"
   if [[ "$create" == 1 ]]; then
     for name in "${_BELKA_PATH_VARIABLES[@]}"; do
       # The installer owns creation of the checkout. An empty NANOCHAT_DIR

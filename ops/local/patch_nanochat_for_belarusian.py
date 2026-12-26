@@ -25,10 +25,9 @@ identity_conversations_filepath = os.path.join(base_dir, "identity_conversations
 identity_conversations_val_filepath = os.path.join(base_dir, "identity_conversations_val.jsonl")
 train_tasks = [
     CustomJSON(filepath=identity_conversations_filepath),
-    CustomJSON(filepath=identity_conversations_filepath),
 ]
 train_dataset = TaskMixture(train_tasks)
-print0(f"Training mixture: {len(train_dataset):,} rows (Belarusian-only CustomJSON x2)")
+print0(f"Training mixture: {len(train_dataset):,} rows (Belarusian-only CustomJSON x1)")
 val_dataset = TaskMixture([
     CustomJSON(filepath=identity_conversations_val_filepath),
 ])

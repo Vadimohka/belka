@@ -2,6 +2,7 @@
 set -euo pipefail
 PACK_DIR="${PACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 MODEL_TAG="${MODEL_TAG:-be-d4-smoke}"
+STEP=""
 PHASE="${PHASE:-sft}"
 NUM_GPUS="${NUM_GPUS:-1}"
 HOST="${HOST:-127.0.0.1}"
@@ -12,9 +13,10 @@ Usage: bash ops/local/run_chat_web.sh --nanochat-dir PATH --model-tag TAG [optio
 
 Options:
   --phase sft|base|rl     checkpoint phase for nanochat chat_web (default: sft)
+  --step N                committed checkpoint step (default latest)
   --num-gpus N            number of GPUs (default: 1)
-  --host HOST             server host, passed when supported
-  --port PORT             server port, passed when supported
+  --host HOST             server host
+  --port PORT             server port
   --base-dir PATH         NANOCHAT_BASE_DIR (inside PACK_DIR)
   --no-patch              skip overlay refresh; still verify runtime identity
 
@@ -27,7 +29,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --no-patch) PATCH=0; shift ;;
-    --nanochat-dir|--base-dir|--model-tag|--phase|--num-gpus|--host|--port)
+    --nanochat-dir|--base-dir|--model-tag|--phase|--step|--num-gpus|--host|--port)
       if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
         echo "ERROR: missing option value: $1" >&2; exit 2
       fi
@@ -36,6 +38,9 @@ while [[ $# -gt 0 ]]; do
         --base-dir) export NANOCHAT_BASE_DIR="$2" ;;
         --model-tag) MODEL_TAG="$2" ;;
         --phase) PHASE="$2" ;;
+        --step)
+          [[ "$2" =~ ^[0-9]+$ ]] || { echo "ERROR: --step requires a nonnegative integer" >&2; exit 2; }
+          STEP="$2" ;;
         --num-gpus) NUM_GPUS="$2" ;;
         --host) HOST="$2" ;;
         --port) PORT="$2" ;;
@@ -53,7 +58,7 @@ if [[ ! -d "$NANOCHAT_DIR" ]]; then
   echo "ERROR: nanochat checkout is missing; install it before serving" >&2; exit 2
 fi
 # Activation is sourced shell code: reject an external symlink before executing it.
-ACTIVATE="$(realpath -m -- "$NANOCHAT_DIR/.venv/bin/activate")" || exit 2
+ACTIVATE="$(realpath "$NANOCHAT_DIR/.venv/bin/activate")" || exit 2
 case "$ACTIVATE" in
   "$PACK_DIR"/*) ;;
   *) echo "ERROR: virtualenv activation escapes PACK_DIR" >&2; exit 2 ;;
@@ -71,12 +76,8 @@ if [[ "$PATCH" == "1" ]]; then
 fi
 python "$PACK_DIR/ops/local/patch_nanochat_runtime.py" --nanochat-dir "$NANOCHAT_DIR" --verify-only
 CMD=(python -m scripts.chat_web -g "$MODEL_TAG" -i "$PHASE" --num-gpus "$NUM_GPUS")
-# Newer nanochat may expose --host/--port. Use them only if help text contains the flags.
-if python -m scripts.chat_web --help 2>&1 | grep -q -- "--host"; then
-  CMD+=(--host "$HOST")
-fi
-if python -m scripts.chat_web --help 2>&1 | grep -q -- "--port"; then
-  CMD+=(--port "$PORT")
-fi
+# The verified Belka server owns this CLI. Always honor the requested bind address.
+CMD+=(--host "$HOST" --port "$PORT")
+if [[ -n "$STEP" ]]; then CMD+=(--step "$STEP"); fi
 echo "+ ${CMD[*]}"
 exec "${CMD[@]}"
