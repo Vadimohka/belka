@@ -35,10 +35,11 @@ the runtime. Absolute paths and in-repository directory symlinks are accepted;
 paths containing spaces remain one argument. For a path beginning with `-`, use
 an absolute path or a `./` prefix. Repeated options retain last-value-wins behavior.
 
-Defaults, server sampling, host/port feature detection and model phase selection
-are unchanged. This is not new validation of every server setting: the server
-still validates its non-path configuration. Patcher failures and identity-check
-failures still stop execution and preserve their nonzero exit status.
+The launcher passes `--host` and `--port` directly to the pinned server.
+It avoids a second server import for CLI feature detection. The optional
+`--step N` selects a committed checkpoint by nonnegative step number.
+Omitting it selects the latest committed step. Failed patches and identity
+checks stop execution and preserve the nonzero exit status.
 
 A virtualenv's Python executable may normally link to a system interpreter. This
 scope checks the sourced activation file, not the interpreter's symlink target.

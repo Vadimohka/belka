@@ -75,9 +75,12 @@ def test_standalone_root_from_another_working_directory(tmp_path, script):
 def test_guard_is_read_only(tmp_path):
     repo = copy_paths(tmp_path / "repo")
     before = tree(repo)
-    result = run(["bash", str(repo / "ops/local/repo_guard.sh")], cwd=tmp_path,
-                 env=clean_env(PACK_DIR=str(repo)))
+    env = clean_env(PACK_DIR=str(repo))
+    if sys.platform == "darwin":
+        env["TMPDIR"] = subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+    result = run(["bash", str(repo / "ops/local/repo_guard.sh")], cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stderr
+    assert f"TMPDIR={repo.resolve()}/.workspace/tmp" in result.stdout
     assert tree(repo) == before
 
 
@@ -201,6 +204,8 @@ def test_installer_uv_cpu_selects_cpu_extra(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "uv sync --extra cpu --frozen" in log.read_text().splitlines()
     assert "uv sync" not in log.read_text().splitlines()
+    assert "build_sft_mix.py" not in log.read_text()
+    assert "--runtime-only" in log.read_text()
 
 
 def test_installer_does_not_hide_gpu_install_failure(tmp_path):
@@ -345,7 +350,7 @@ except ValueError:
 sys.exit(9)
 '''
     result = run([sys.executable, "-O", "-c", code, str(ROOT / "ops/nanochat_fork/tasks/customjson.py"),
-                  str(path)], cwd=tmp_path)
+                  str(path)], cwd=tmp_path, env=clean_env(PYTHONPATH=str(ROOT)))
     assert result.returncode == 0, result.stderr
 
 
