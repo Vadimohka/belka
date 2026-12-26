@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from data_pipeline.contracts import corpus_generation
+from tools.h200_resources import compile_cache_env, hardware_identity, remaining_disk
 from tools.training_artifacts import PACK, atomic_json, digest, file_hash, inside, positive, read_json
 
 
@@ -174,6 +175,42 @@ def execution_record(run, plan, hardware, *, cpu_smoke, resume):
     return identity, budget
 
 
+def check_run_disk(plan, folders, *, resume):
+    """Apply the same reserve at launch, without billing completed slots twice."""
+    budget = plan['checkpoint_budget']
+    required = budget['required_free_bytes']
+    root = Path(plan['prepared_base'])
+    for folder in folders:
+        # Verify the filesystem where the bytes will actually be written.
+        parent = folder
+        while not parent.exists() and parent != root:
+            if parent.is_symlink() or parent == parent.parent:
+                raise ValueError('invalid checkpoint path')
+            parent = parent.parent
+        if parent.resolve() != parent or parent.stat().st_dev != root.stat().st_dev:
+            raise ValueError('checkpoint storage must share the measured filesystem')
+    if resume:
+        b = plan['budgets']
+        slots = []
+        for folder, horizon, interval in (
+            (folders[0], b['base_iterations'], b['save_every']),
+            (folders[1], b['sft_iterations'], b['sft_eval_every']),
+        ):
+            steps = committed_steps(folder)
+            if steps:
+                expected = [min(i * interval, horizon) for i in range(1, len(steps) + 1)]
+                if not horizon or steps != expected:
+                    raise ValueError('checkpoint history differs from the planned save schedule')
+                from nanochat.belka_checkpoint import validate_checkpoint
+                validate_checkpoint(str(folder), steps[-1], load_optimizer=True, rank=0)
+            slots.append(len(steps))
+        required = remaining_disk(budget, *slots)
+    free = shutil.disk_usage(root).free
+    if free <= required:
+        raise ValueError(f'insufficient disk for remaining saves and headroom: {free} free, need > {required}')
+    return required
+
+
 def execute(plan, hardware, *, resume=False, cpu_smoke=False):
     from tools.training_plan import check_plan
     check_plan(plan, hardware)
@@ -185,11 +222,12 @@ def execute(plan, hardware, *, resume=False, cpu_smoke=False):
     if any(name in os.environ for name in ('WORLD_SIZE', 'RANK', 'LOCAL_RANK')):
         raise ValueError('do not wrap the single-H200 entrypoint in torchrun/DDP')
     if hardware is not None and not cpu_smoke:
-        from tools.h200_probe import hardware_identity
-        if hardware_identity() != hardware['hardware']:
+        if hardware_identity(plan['profile_config']) != hardware['hardware']:
             raise ValueError('GPU/software identity differs from the measured probe')
-        if shutil.disk_usage(plan['prepared_base']).free <= hardware['estimated_checkpoint_bytes']:
-            raise ValueError('checkpoint free space decreased since the probe; free space or select a new plan')
+        import torch
+        free, total = torch.cuda.mem_get_info(0)
+        if free < int(total * plan['memory_fraction']):
+            raise ValueError('device is too busy to preserve the measured VRAM budget')
         from tools.attention_backend import verify_probe_backend
         backend_env = verify_probe_backend(plan, hardware)
     else:
@@ -206,6 +244,11 @@ def execute(plan, hardware, *, resume=False, cpu_smoke=False):
         folders = [run/k/plan['model_tag'] for k in ('base_checkpoints', 'chatsft_checkpoints')]
         if not resume and any(committed_steps(p) for p in folders):
             raise ValueError('checkpoints already exist; use --resume with the original plan')
+        import sys
+        sys.path.insert(0, plan['nanochat_dir'])
+        os.environ['NANOCHAT_BASE_DIR'] = str(run)
+        if not cpu_smoke:
+            check_run_disk(plan, folders, resume=resume)
         if not resume:
             snapshot(plan)
         execution_identity, wall_budget = execution_record(run, plan, hardware, cpu_smoke=cpu_smoke, resume=resume)
@@ -219,9 +262,11 @@ def execute(plan, hardware, *, resume=False, cpu_smoke=False):
                    PYTHONPATH=os.pathsep.join([plan['nanochat_dir'], str(PACK)]))
         if cpu_smoke:
             env.update(CUDA_VISIBLE_DEVICES='', NANOCHAT_DTYPE='', TORCHDYNAMO_DISABLE='1')
-        import sys
-        sys.path.insert(0, plan['nanochat_dir'])
-        os.environ['NANOCHAT_BASE_DIR'] = str(run)
+        else:
+            storage = plan['checkpoint_budget']
+            env.update(compile_cache_env(PACK, plan['sha256']))
+            env.update(BELKA_CHECKPOINT_SLOT_BYTES=str(storage['slot_bytes']),
+                       BELKA_DISK_FLOOR_BYTES=str(storage['workspace_headroom_bytes']))
         os.environ['NANOCHAT_DTYPE'] = env['NANOCHAT_DTYPE']
         best_base = None
         results = {}

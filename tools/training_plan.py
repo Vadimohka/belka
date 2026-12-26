@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import statistics
 import subprocess
 import sys
@@ -13,16 +12,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.training_artifacts import (PACK, atomic_json, digest, file_hash, inside,
     model_tag, positive, python_executable, read_json, signed_document, split_files, verify_document, verify_inventory)
 
-SCHEMA = 'belka-single-h200-plan-v1'
-HARDWARE_SCHEMA = 'belka-h200-probe-v1'
+from tools.h200_resources import (BASE_INTERVALS, DEFAULT_PROFILE, MIG_KIND, SFT_INTERVALS,
+    checkpoint_budget, parameter_count, runtime_environment, verify_h200)
+
+SCHEMA = 'belka-single-h200-plan-v2'
+HARDWARE_SCHEMA = 'belka-h200-probe-v2'
 BASE_HORIZON_POLICY = 'actual-v1'
 PROBE_STEPS = 3
 TIME_MARGIN = 1.35
-CHECKPOINT_BYTES_PER_PARAMETER = 16 * 18
 
 
 def implementation_identity():
-    paths = ('tools/training_plan.py', 'tools/training_artifacts.py',
+    paths = ('tools/training_plan.py', 'tools/training_artifacts.py', 'tools/h200_resources.py',
              'tools/execute_training_plan.py', 'tools/h200_probe.py', 'tools/attention_backend.py', 'tools/provenance.py',
              'data_pipeline/h200_evidence.py', 'ops/local/run_belka_h200_maxquality.sh')
     return {name: file_hash(PACK/name) for name in paths}
@@ -40,6 +41,17 @@ def load_profile(name, path=PACK/'configs/profiles_h200.yaml'):
         positive(profile[key], key, integer=True)
     if config['target']['ngpus'] != 1 or config['target']['precision'] != 'bfloat16':
         raise ValueError('this entrypoint supports one H200 with BF16')
+    if canonical == DEFAULT_PROFILE:
+        # A smaller device can change execution policy only. The architecture,
+        # context, token budgets, validation and SFT recipe stay identical.
+        quality = {key: value for key, value in profile.items()
+                   if key not in ('description', 'device_batch_candidates', 'runtime_env', 'device')}
+        reference = {key: value for key, value in config['profiles']['h200_max'].items()
+                     if key not in ('description', 'device_batch_candidates')}
+        if quality != reference or profile.get('device') != MIG_KIND:
+            raise ValueError('MIG must preserve the full D24 quality recipe')
+    elif profile.get('device', 'full') != 'full':
+        raise ValueError('unexpected accelerator override for a full H200 profile')
     batches = profile['device_batch_candidates']
     if not batches or len(set(batches)) != len(batches):
         raise ValueError('batch candidates must be nonempty and unique')
@@ -193,7 +205,7 @@ def budgets(profile, assets, *, base_iterations=None, epochs=None, sft_iteration
             epochs_sft = positive(sft_epochs if sft_epochs is not None else profile['sft_epochs'], 'sft_epochs')
             sft_steps = max(1, math.ceil(epochs_sft * assets['sft_counts']['train']['rendered_tokens'] / sft_total))
         positive(sft_steps, 'sft_iterations', integer=True)
-    interval = max(1, math.ceil(base_steps / 8))
+    interval = max(1, math.ceil(base_steps / BASE_INTERVALS))
     eval_tokens = max(profile['total_batch_size'], 4 * max(profile['device_batch_candidates']) * profile['max_seq_len'],
                       0 if profile.get('base_iterations') else 1048576)
     return {
@@ -202,7 +214,7 @@ def budgets(profile, assets, *, base_iterations=None, epochs=None, sft_iteration
         'eval_every': interval, 'save_every': interval, 'eval_tokens': eval_tokens,
         'sft_iterations': sft_steps, 'skip_sft': skip_sft,
         'sft_max_seq_len': sft_seq, 'sft_device_batch_size': sft_batch,
-        'sft_total_batch_size': sft_total, 'sft_eval_every': max(1, math.ceil(sft_steps / 6)),
+        'sft_total_batch_size': sft_total, 'sft_eval_every': max(1, math.ceil(sft_steps / SFT_INTERVALS)),
         'sft_eval_tokens': max(sft_total, sft_batch * sft_seq * 4,
                               2 * assets['sft_counts']['val']['rendered_tokens']),
         'sft_requested_token_passes': sft_steps * sft_total / assets['sft_counts']['train']['rendered_tokens'],
@@ -216,20 +228,6 @@ def model_config(profile, vocab_size):
     heads = dimension // profile['head_dim']
     return dict(sequence_len=profile['max_seq_len'], vocab_size=vocab_size, n_layer=profile['depth'],
                 n_embd=dimension, n_head=heads, n_kv_head=heads, window_pattern=profile['window_pattern'])
-
-
-def parameter_count(model):
-    """Pinned GPT shape, including untied embeddings, value gates and smear.
-
-    Keep hardware report verification independent of imports of CUDA kernels.
-    The offline doctor compares this with the actual GPT on the meta device.
-    """
-    layers, width = model['n_layer'], model['n_embd']
-    vocab = ((model['vocab_size'] + 63) // 64) * 64
-    kv_width = (width // model['n_head']) * model['n_kv_head']
-    blocks = layers * (10 * width * width + 2 * width * kv_width)
-    value_embeddings = ((layers + 1) // 2) * (vocab * kv_width + 12 * model['n_kv_head'])
-    return 2 * vocab * width + blocks + value_embeddings + 2 * layers + 26
 
 
 def create_plan(args):
@@ -248,6 +246,7 @@ def create_plan(args):
     steps = budgets(profile, assets, base_iterations=args.base_iterations, epochs=args.epochs,
                     sft_iterations=args.sft_iterations, sft_epochs=args.sft_epochs, skip_sft=args.skip_sft)
     hours = positive(args.budget_hours, 'budget_hours')
+    model = model_config(profile, assets['vocab_size'])
     plan = {
         'schema': SCHEMA, 'requested_profile': args.profile, 'profile': canonical,
         'model_tag': tag, 'world_size': 1, 'precision': 'bfloat16',
@@ -258,10 +257,10 @@ def create_plan(args):
         'profile_file_sha256': file_hash(PACK/'configs/profiles_h200.yaml'),
         'entrypoint_sha256': file_hash(Path(__file__)),
         'implementation_sha256': implementation_identity(),
-        'model': model_config(profile, assets['vocab_size']),
+        'model': model, 'checkpoint_budget': checkpoint_budget(model, steps),
         'profile_config': profile, 'assets': assets, 'budgets': steps,
         'budget_hours': hours, 'memory_fraction': config['target']['memory_fraction'],
-        'environment': config['common_env'],
+        'environment': runtime_environment(profile, config),
         'quality_limits': ['A profile does not prove model quality without held-out evaluation.',
                            'Independent native-speaker acceptance is separate from deterministic data checks.',
                            'Memory and runtime estimates require the matching measured H200 probe.'],
@@ -271,18 +270,6 @@ def create_plan(args):
         plan['quality_limits'].append('Validation has no independent examples for these minor sources: '
                                       + ', '.join(minor_gaps) + '.')
     return signed_document(plan)
-
-
-def verify_h200(identity):
-    """Apply the same full-device requirement to live and recorded devices."""
-    name, uid = identity['name'], identity['uuid']
-    memory = positive(identity['memory_bytes'], 'GPU memory', integer=True)
-    cc = identity['compute_capability']
-    if (not isinstance(name, str) or not re.search(r'\bH200\b', name, re.I) or 'MIG' in name.upper()
-            or not isinstance(uid, str) or not uid or uid.upper().startswith('MIG-')
-            or memory < 120_000_000_000 or not isinstance(cc, list) or len(cc) != 2
-            or any(type(n) is not int or n < 0 for n in cc) or cc[0] < 9):
-        raise ValueError(f'expected a full H200 without MIG, found {name} with {memory} bytes')
 
 
 def verify_measurement(row, plan, identity, backend):
@@ -325,7 +312,13 @@ def verify_measurement(row, plan, identity, backend):
 
 def probe_summary(plan, identity, backend, candidates, disk_free):
     """Recompute a probe decision from its measurements without touching CUDA."""
-    verify_h200(identity)
+    verify_h200(identity, plan['profile_config'])
+    if plan['profile_config'].get('device') == MIG_KIND:
+        requested = plan['environment']['BELKA_SDPA_BACKEND']
+        flags = {k + '_sdp_enabled': k == requested for k in ('flash', 'mem_efficient', 'math', 'cudnn')}
+        if (backend.get('attention') != 'SDPA' or backend.get('sdpa_dispatch_flags') != flags
+                or (requested == 'cudnn' and not backend.get('cudnn_version'))):
+            raise ValueError('measured attention backend differs from the MIG plan')
     if (not identity['torch'] or not identity['cuda'] or identity['torch'] != backend['torch']
             or identity['cuda'] != backend['cuda'] or backend['compute_dtype'] != 'torch.bfloat16'
             or backend['attention'] != ('FA3' if backend['kernel'] else 'SDPA')):
@@ -359,7 +352,7 @@ def probe_summary(plan, identity, backend, candidates, disk_free):
     if sft is not None:
         seconds += budgets['sft_iterations'] * budgets['sft_total_batch_size'] / sft['tokens_per_second']
     estimate = positive(TIME_MARGIN * seconds / 3600, 'estimated_training_hours')
-    reserve = best['parameters'] * CHECKPOINT_BYTES_PER_PARAMETER
+    reserve = checkpoint_budget(plan['model'], budgets)['required_free_bytes']
     within_budget = estimate <= plan['budget_hours'] and disk_free > reserve
     return dict(status='PASS' if within_budget else 'BUDGET_EXCEEDED',
                 selected_device_batch_size=best['batch'], estimated_training_hours=estimate,
@@ -389,11 +382,15 @@ def check_plan(plan, hardware=None):
     if implementation_identity() != plan['implementation_sha256']:
         raise ValueError('launch/probe implementation changed; create a new plan')
     canonical, expected, policy = load_profile(plan['profile'])
-    if plan['environment'] != policy['common_env'] or plan['memory_fraction'] != policy['target']['memory_fraction']:
+    if plan['environment'] != runtime_environment(expected, policy) or plan['memory_fraction'] != policy['target']['memory_fraction']:
         raise ValueError('planned environment/precision/memory reserve differs from policy')
     if load_profile(plan['requested_profile'])[0] != canonical:
         raise ValueError('requested profile and resolved profile differ')
+    if canonical != plan['profile']:
+        raise ValueError('non-canonical profile identity')
     selected = plan['profile_config']
+    if set(expected) != set(selected):
+        raise ValueError('profile contains unknown or missing fields')
     for key, value in expected.items():
         if key != 'device_batch_candidates' and selected.get(key) != value:
             raise ValueError(f'plan profile was changed: {key}')
@@ -414,6 +411,8 @@ def check_plan(plan, hardware=None):
     expected_model = model_config(selected, plan['assets']['vocab_size'])
     if plan['model'] != expected_model:
         raise ValueError('model architecture differs from its selected profile')
+    if plan.get('checkpoint_budget') != checkpoint_budget(expected_model, expected_budget):
+        raise ValueError('checkpoint storage budget differs from model or schedule')
     positive(plan['budget_hours'], 'budget_hours')
     positive(plan['memory_fraction'], 'memory_fraction')
     if plan['memory_fraction'] >= 1:
@@ -443,7 +442,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     commands = p.add_subparsers(dest='command', required=True)
     make = commands.add_parser('plan', help='read-only resolution; optional new immutable plan file')
-    make.add_argument('--profile', default='h200_max')
+    make.add_argument('--profile', default=DEFAULT_PROFILE, help='default %(default)s')
     make.add_argument('--nanochat-dir', type=Path, default=PACK/'.workspace/nanochat')
     make.add_argument('--base-dir', type=Path, default=PACK/'.workspace/h200-ready/data')
     make.add_argument('--python', type=Path)

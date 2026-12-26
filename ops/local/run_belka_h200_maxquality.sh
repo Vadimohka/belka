@@ -8,11 +8,15 @@ usage() {
 Usage: bash ops/local/run_belka_h200_maxquality.sh COMMAND [options]
   plan     Resolve an immutable plan from prepared data; --model-tag is required.
   check    Verify a plan and optionally its measured hardware report.
-  probe    Measure real base/SFT memory and speed on one H200.
+  probe    Run real optimizer steps on one H200 or MIG. Requires training approval.
   execute  Train the verified plan; requires its passing H200 report.
 
-Examples (after ops/local/prepare_h200.sh):
-  ... plan --profile h200_max --model-tag belka-h200-v1 --output .workspace/h200-ready/plan.json
+Software only: bash owner.sh doctor
+MIG synthetic inference only: bash owner.sh gpu-check --compile
+Default profile: h200_mig_71gb (H200 MIG 4g.71gb). h200_max requires a full device.
+
+Examples (after separate data preparation and training approval):
+  ... plan --profile h200_mig_71gb --model-tag belka-h200-v1 --output .workspace/h200-ready/plan.json
   ... probe --plan .workspace/h200-ready/plan.json --output .workspace/h200-ready/hardware.json
   ... execute --plan .workspace/h200-ready/plan.json --hardware-report .workspace/h200-ready/hardware.json
   ... execute --plan .workspace/h200-ready/plan.json --hardware-report .workspace/h200-ready/hardware.json --resume

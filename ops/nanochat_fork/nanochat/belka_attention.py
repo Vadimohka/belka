@@ -3,6 +3,25 @@ import torch
 import torch.nn.functional as F
 
 
+def select_cuda_sdpa(backend, memory_fraction):
+    """Select one installed PyTorch backend for the isolated single-device job."""
+    if backend not in ('cudnn', 'flash'):
+        raise ValueError('unknown BELKA_SDPA_BACKEND')
+    if not torch.cuda.is_available():
+        raise ValueError('a CUDA SDPA backend was requested without CUDA')
+    if memory_fraction is not None:
+        fraction = float(memory_fraction)
+        if not 0 < fraction < 1:
+            raise ValueError('CUDA memory fraction must reserve device headroom')
+        torch.cuda.set_per_process_memory_fraction(fraction, device=0)
+    if backend == 'cudnn' and not torch.backends.cudnn.is_available():
+        raise ValueError('this profile requires cuDNN')
+    torch.backends.cuda.enable_flash_sdp(backend == 'flash')
+    torch.backends.cuda.enable_cudnn_sdp(backend == 'cudnn')
+    torch.backends.cuda.enable_mem_efficient_sdp(False)
+    torch.backends.cuda.enable_math_sdp(False)
+
+
 def _check_window(window_size):
     if (not isinstance(window_size, (tuple, list)) or len(window_size) != 2
             or any(type(w) is not int or w < -1 for w in window_size)):

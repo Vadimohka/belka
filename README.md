@@ -47,10 +47,10 @@ implementations were retained as history, not installed over the PR #5 code.
 See [branch consolidation and recovery](docs/BRANCH_CONSOLIDATION_2026-10-06.md).
 
 The runtime is pinned to nanochat `92d63d4e8bb4df75c3b71618f31ddde2378b2bcd`.
-The current preparation and launch path targets **one H200 and up to seven days**:
-clean data → new train-only BPE → `plan/check` → measured hardware `probe` →
-`execute/resume`. See [the H200 runbook](docs/H200_TRAINING.md).
-Hardware acceptance awaits the GPU; CPU tests do not establish model quality.
+The default `h200_mig_71gb` profile runs the D24 recipe on one H200 MIG 4g.71gb
+instance. For a full H200, use `--profile h200_max`. The [MIG guide](docs/H200_MIG_RU.md)
+covers the disk budget and synthetic forward checks. Training admission still
+requires a separate measurement with the prepared data.
 
 The October 6, 2026 report recorded **3,274,476 train / 48,740 validation
 documents**. A fresh train-only BPE32768 counts **1,635,285,758 train tokens**
@@ -81,11 +81,9 @@ figure is not a new count of training targets including BOS.
 
 ## Prepare and launch
 
-For the already prepared `source.tar` / `prepared.tar`, follow the
-[SSH server runbook](docs/H200_TRAINING.md): machine requirements, transfer,
-installation, measured timing, `tmux`, launch and resume. The suggested main-profile
-server has one full H200 141 GB, an estimated 8 vCPUs, 64 GB RAM and 500 GB free SSD.
-CPU/RAM have not been measured on H200; disk includes a conservative checkpoint reserve.
+Follow the [H200 runbook](docs/H200_TRAINING.md) for deployment and resume.
+Allow up to 236.19 GB of free space after restoring the prepared data for D24.
+This includes all scheduled checkpoints and extra working space.
 The commands below are for rebuilding data from sources.
 
 **Data preparation.** Both `ops/local/quickstart.sh` and `prepare_h200.sh` acquire BelarusianGLUE and train a BPE tokenizer.

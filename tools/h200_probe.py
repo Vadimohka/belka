@@ -21,22 +21,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.training_artifacts import PACK, atomic_json, inside, read_json, signed_document
 from tools.training_plan import (BASE_HORIZON_POLICY, HARDWARE_SCHEMA, PROBE_STEPS,
-                                 check_plan, probe_summary, verify_h200)
+                                 check_plan, probe_summary)
+from tools.h200_resources import compile_cache_env, hardware_identity
 from tools.attention_backend import attention_identity, offline_environment, prepare_probe_backend
-
-
-def hardware_identity():
-    import torch
-    if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
-        raise ValueError('expose exactly one H200 with CUDA_VISIBLE_DEVICES; CUDA is unavailable or device count differs')
-    props = torch.cuda.get_device_properties(0)
-    identity = {'name': props.name, 'uuid': str(getattr(props, 'uuid', 'unavailable')),
-                'memory_bytes': props.total_memory, 'compute_capability': [props.major, props.minor],
-                'torch': torch.__version__, 'cuda': torch.version.cuda}
-    verify_h200(identity)
-    if not torch.cuda.is_bf16_supported():
-        raise ValueError('BF16 is unavailable')
-    return identity
 
 
 def trainer_defaults(runtime, script):
@@ -199,7 +186,7 @@ def worker(plan, batch, mode):
     os.environ['NANOCHAT_DTYPE'] = 'bfloat16'
     if any(name in os.environ for name in ('WORLD_SIZE', 'RANK', 'LOCAL_RANK')):
         raise ValueError('hardware probe is single-GPU; do not wrap it in torchrun/DDP')
-    identity = hardware_identity()
+    identity = hardware_identity(plan['profile_config'])
     probe_base = inside(PACK/'.workspace/h200-probes'/plan['sha256']/'inputs')
     probe_base.mkdir(parents=True, exist_ok=True)
     for name, target in [('base_data_climbmix', plan['assets']['corpus_dir']), ('tokenizer', plan['assets']['tokenizer_dir'])]:
@@ -274,7 +261,9 @@ def probe(plan_path, output):
     check_plan(plan)
     if any(name in os.environ for name in ('WORLD_SIZE', 'RANK', 'LOCAL_RANK')):
         raise ValueError('hardware probe is single-GPU; do not wrap it in torchrun/DDP')
-    identity = hardware_identity()
+    identity = hardware_identity(plan['profile_config'])
+    if shutil.disk_usage(plan['prepared_base']).free <= plan['checkpoint_budget']['required_free_bytes']:
+        raise ValueError('insufficient disk headroom for the planned checkpoints before measurement')
     folder = inside(PACK/'.workspace/h200-probes'/plan['sha256'])
     folder.mkdir(parents=True, exist_ok=True)
     fd = os.open(folder/'probe.lock', os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -296,6 +285,7 @@ def measure_candidates(plan, plan_path, output, folder, identity):
     backend = prepare_probe_backend(plan, backend_cache)
     env = dict(os.environ, **{k: str(v) for k, v in plan['environment'].items()})
     env.update(offline_environment(backend_cache))
+    env.update(compile_cache_env(PACK, plan['sha256']))
     env.update(PYTHONNOUSERSITE='1', NANOCHAT_DIR=plan['nanochat_dir'],
                PYTHONPATH=os.pathsep.join([plan['nanochat_dir'], str(PACK)]))
     for mode, candidates in [('base', plan['profile_config']['device_batch_candidates']),

@@ -12,7 +12,8 @@ fi
 export CUDA_VISIBLE_DEVICES="" NANOCHAT_DTYPE=float32 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1 WANDB_MODE=disabled PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_COMPILE_DISABLE=1 BELKA_REQUIRE_RUNTIME_TESTS=1
-unset BELKA_API_KEY BELKA_AUDIT_ROOT
+unset BELKA_API_KEY BELKA_AUDIT_ROOT BELKA_SDPA_BACKEND BELKA_CUDA_MEMORY_FRACTION
+unset BELKA_CHECKPOINT_SLOT_BYTES BELKA_DISK_FLOOR_BYTES BELKA_TOKENIZER_THREADS BELKA_TOKENIZER_BATCH
 if [[ "$(uname -s)" == Darwin ]]; then export GLOO_SOCKET_IFNAME=lo0; else export GLOO_SOCKET_IFNAME=lo; fi
 "$py" ops/local/patch_nanochat_runtime.py --nanochat-dir "$NANOCHAT_DIR" --verify-only >/dev/null
 # Keep the trainer integration tests and BPE fitting fixtures out of this list.
@@ -21,7 +22,7 @@ tests=(
   belka_disable_generic_eval bpb_validation bpb_collective chat_web_health chat_web_launcher
   checkpoint_collective_load checkpoint_discovery checkpoint_manifest_schema checkpoint_metadata
   checkpoint_recovery checkpoint_rng_restore checkpoint_save_preflight generation_replay
-  h200_admission h200_plan_evidence h200_policy inference_benchmark loader_topology_preflight
+  h200_admission h200_resources h200_plan_evidence h200_policy inference_benchmark loader_topology_preflight
   local_entrypoint_roots offline_runtime owner_entrypoint_static parquet_cursor_resume
   parquet_rank_stride patchers pipeline_audit_regressions runtime_contracts_v2 sampling_controls
   sequence_packer_blocks sequence_packer_resume smoke_scripts_static training_entrypoint_repairs

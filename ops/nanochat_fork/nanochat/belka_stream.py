@@ -8,6 +8,7 @@ It reproduces that pending batch on resume, not the batch after it.
 from __future__ import annotations
 import copy
 import hashlib
+import os
 from pathlib import Path
 
 
@@ -205,6 +206,54 @@ class ParquetSource:
             return value
 
 
+class TokenizedSource:
+    """Bounded, ordered CPU tokenization. Only the logical cursor is persistent.
+
+    Every item holds its own pre-document cursor. Read-ahead must never advance
+    the checkpoint until the corresponding document is actually consumed.
+    """
+    def __init__(self, source, tokenizer, bos, documents, threads):
+        if not (type(documents) is int and 1 <= documents <= 512
+                and type(threads) is int and 1 <= threads <= 32):
+            raise ValueError('invalid CPU tokenization batch or thread count')
+        self.source, self.tokenizer, self.bos = source, tokenizer, bos
+        self.documents, self.threads = documents, threads
+        self.pending = []
+
+    def state_dict(self):
+        return copy.deepcopy(self.pending[-1][0]) if self.pending else self.source.state_dict()
+
+    def restore(self, cursor):
+        self.source.restore(cursor)
+        self.pending.clear()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.pending:
+            cursors, texts, chars = [], [], 0
+            start = self.source.state_dict()
+            try:
+                for _ in range(self.documents):
+                    cursor = self.source.state_dict()
+                    text = next(self.source)
+                    cursors.append(cursor)
+                    texts.append(text)
+                    chars += len(text)
+                    if chars >= 512 * 1024:
+                        break  # Bound aggregate work, never slice a document.
+                encoded = self.tokenizer.encode(texts, prepend=self.bos, num_threads=self.threads)
+                if len(encoded) != len(texts):
+                    raise ValueError('tokenizer changed the document count')
+            except Exception:
+                self.source.restore(start)
+                raise
+            self.pending = list(zip(cursors, encoded))
+            self.pending.reverse()
+        return self.pending.pop()[1]
+
+
 def tokenizing_distributed_data_loader_with_state_bos_bestfit(tokenizer,B,T,split,
         tokenizer_threads=4,tokenizer_batch_size=128,device='cuda',resume_state_dict=None,buffer_size=1000):
     """Compatibility entrypoint; policy intentionally changed to lossless stream-v1."""
@@ -230,11 +279,22 @@ def tokenizing_distributed_data_loader_with_state_bos_bestfit(tokenizer,B,T,spli
             for chunk in iter(lambda:stream.read(1<<20),b''): digest.update(chunk)
     identity = f'{split}:{rank}/{world}:{digest.hexdigest()}:{tokenizer_fingerprint(tokenizer)}'
     source = ParquetSource(paths,rank,world)
-    packer = SequencePacker(source,lambda s:tokenizer.encode(s,prepend=bos_id),B,T,identity,resume_state_dict)
+    if 'BELKA_TOKENIZER_BATCH' in os.environ:
+        source = TokenizedSource(source, tokenizer, bos_id,
+            int(os.environ.get('BELKA_TOKENIZER_BATCH', tokenizer_batch_size)),
+            int(os.environ.get('BELKA_TOKENIZER_THREADS', tokenizer_threads)))
+        encode = lambda tokens: tokens
+    else:
+        encode = lambda s: tokenizer.encode(s, prepend=bos_id)
+    packer = SequencePacker(source, encode, B, T, identity, resume_state_dict)
+    use_cuda = torch.device(device).type == 'cuda'
     for rows, state in packer:
         # Compatibility progress fields are descriptive; resume uses source/offset.
         state.update({key:state['source'][key] for key in ('pq_idx','rg_idx','epoch')})
-        batch = torch.tensor(rows,dtype=torch.int64,device=device)
+        # Sending Python lists directly to CUDA synchronizes the previous
+        # model call. Stage once in pinned RAM and queue a single H2D copy.
+        batch = torch.tensor(rows, dtype=torch.int64, pin_memory=use_cuda)
+        batch = batch.to(device, non_blocking=use_cuda)
         yield batch[:,:-1].contiguous(),batch[:,1:].contiguous(),state
 
 

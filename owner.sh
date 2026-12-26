@@ -13,6 +13,7 @@ Usage: bash owner.sh <command>
 
 Commands:
   doctor            Check installed code and CPU inference offline, inspect disk and GPU inventory
+  gpu-check         Run offline synthetic inference on H200 MIG, optionally with --compile
   status            Show historical canonical state
   qc                Run QC pipeline (39, 40, 41, 43)
   integrity         Run repo integrity audit (44)
@@ -164,7 +165,9 @@ cmd_corpus_plan() {
 check_no_training
 
 case "${1:-}" in
-    doctor)
+    doctor|gpu-check)
+        tool=tools/runtime_check.py
+        if [[ "$1" == gpu-check ]]; then tool=tools/h200_forward.py; fi
         shift
         runtime="${NANOCHAT_DIR:-$SCRIPT_DIR/.workspace/nanochat}"
         py="${BELKA_PYTHON:-$runtime/.venv/bin/python}"
@@ -172,7 +175,7 @@ case "${1:-}" in
           py="$SCRIPT_DIR/.venv/bin/python"
         fi
         [[ -x "$py" ]] || { echo "Missing Python at $py. Set BELKA_PYTHON or install the runtime." >&2; exit 2; }
-        exec "$py" -B tools/runtime_check.py --nanochat-dir "$runtime" "$@"
+        exec "$py" -B "$tool" --nanochat-dir "$runtime" "$@"
         ;;
     status)          cmd_status ;;
     qc)              cmd_qc ;;

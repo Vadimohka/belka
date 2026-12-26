@@ -17,8 +17,9 @@ sys.path.insert(0, str(ROOT))
 
 from tools.training_artifacts import inside, read_json
 from tools.training_plan import (
-    CHECKPOINT_BYTES_PER_PARAMETER, load_profile, model_config, parameter_count, runtime_identity,
+    load_profile, model_config, parameter_count, runtime_identity,
 )
+from tools.h200_resources import DEFAULT_PROFILE, MIG_KIND, checkpoint_budget
 
 
 def gpu_inventory():
@@ -82,11 +83,15 @@ def check(runtime, profile_name):
     parameters = sum(p.numel() for p in model.parameters())
     if parameters != parameter_count(config):
         raise ValueError('planned parameter count differs from the runtime model')
-    reserve = parameters * CHECKPOINT_BYTES_PER_PARAMETER
+    storage = checkpoint_budget(config)
+    reserve = storage['required_free_bytes']
     free = shutil.disk_usage(ROOT).free
     gpu = gpu_inventory()
     warnings = []
-    if gpu['mig_profiles']:
+    mig = profile.get('device') == MIG_KIND
+    if mig and '4g.71gb' not in gpu['mig_profiles']:
+        warnings.append('The selected profile requires an H200 MIG 4g.71gb instance.')
+    elif not mig and gpu['mig_profiles']:
         warnings.append('MIG detected. The production profile requires a full H200.')
     if not any('H200' in name.upper() for name in gpu['devices']):
         warnings.append('No H200 visible in nvidia-smi inventory.')
@@ -99,7 +104,11 @@ def check(runtime, profile_name):
         'torch_cuda_build': torch.version.cuda, 'nanochat_commit': manifest['upstream_commit'],
         'runtime_sha256': fingerprint, 'verified_files': len(manifest['files']),
         'inference': inference_check(), 'profile': canonical, 'parameters': parameters,
-        'checkpoint_reserve_bytes': reserve, 'disk_free_bytes': free,
+        'checkpoint_budget': storage, 'checkpoint_reserve_bytes': reserve, 'disk_free_bytes': free,
+        'disk_headroom_bytes': free - reserve, 'disk_budget_fits': free > reserve,
+        'device_batch_candidates': profile['device_batch_candidates'],
+        'accumulation_by_batch': {b: profile['total_batch_size'] // (b * profile['max_seq_len'])
+                                  for b in profile['device_batch_candidates']},
         'gpu': gpu, 'warnings': warnings, 'data_checked': False, 'hardware_probe_run': False,
         'production_launch_ready': False,
     }
@@ -108,11 +117,13 @@ def check(runtime, profile_name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--nanochat-dir', type=Path, default=ROOT/'.workspace/nanochat')
-    parser.add_argument('--profile', default='h200_max')
+    parser.add_argument('--profile', default=DEFAULT_PROFILE)
     args = parser.parse_args()
     # Set before Torch and nanochat imports, including optional kernel discovery.
     os.environ.update(CUDA_VISIBLE_DEVICES='', HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1',
                       WANDB_MODE='disabled', NANOCHAT_DTYPE='float32', TORCH_COMPILE_DISABLE='1')
+    for key in ('BELKA_SDPA_BACKEND', 'BELKA_CUDA_MEMORY_FRACTION'):
+        os.environ.pop(key, None)
     try:
         result = check(args.nanochat_dir, args.profile)
     except (AssertionError, ImportError, KeyError, OSError, RuntimeError, ValueError,

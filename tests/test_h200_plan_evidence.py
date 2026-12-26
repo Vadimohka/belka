@@ -23,7 +23,7 @@ def signed_copy(document, **changes):
 
 
 @pytest.fixture
-def scenario(monkeypatch):
+def scenario(monkeypatch, request):
     with tempfile.TemporaryDirectory(prefix='.test-h200-', dir=PACK) as folder:
         root = Path(folder)
         runtime = root/'runtime'
@@ -37,7 +37,8 @@ def scenario(monkeypatch):
         )
         monkeypatch.setattr(training_plan, 'prepared_assets', lambda *a, **k: copy.deepcopy(assets))
         monkeypatch.setattr(training_plan, 'runtime_identity', lambda r: 'fixture')
-        args = Namespace(profile='h200_max', nanochat_dir=runtime, base_dir=root, python=Path(sys.executable),
+        mig = getattr(request, 'param', '') == 'mig'
+        args = Namespace(profile=training_plan.DEFAULT_PROFILE if mig else 'h200_max', nanochat_dir=runtime, base_dir=root, python=Path(sys.executable),
                          model_tag='fixture', data_report=None, device_batch_size=None, base_iterations=1000,
                          epochs=None, sft_iterations=20, sft_epochs=None, skip_sft=False, budget_hours=168)
         plan = training_plan.create_plan(args)
@@ -45,6 +46,12 @@ def scenario(monkeypatch):
                         memory_bytes=140_000_000_000, torch='torch-fixture', cuda='cuda-fixture')
         backend = dict(schema=BACKEND_SCHEMA, attention='SDPA', compute_dtype='torch.bfloat16',
                        torch=identity['torch'], cuda=identity['cuda'], kernel=None)
+        if mig:
+            identity.update(name='NVIDIA H200 NVL MIG 4g.71gb', sm_count=64, memory_bytes=74_893_492_224,
+                            uuid='12345678-1000-2000-3000-0123456789ab')
+            backend.update(cudnn_version=91002, sdpa_dispatch_flags={
+                'math_sdp_enabled': False, 'mem_efficient_sdp_enabled': False,
+                'flash_sdp_enabled': False, 'cudnn_sdp_enabled': True})
         cache = root/'cache'
         atomic_json(cache/'BACKEND.json', backend)
 
@@ -57,7 +64,7 @@ def scenario(monkeypatch):
                 hardware=identity, compute_dtype='torch.bfloat16', attention_backend=backend,
                 attention='SDPA', optimizer='MuonAdamW', random_initial_weights=True,
                 global_batch_tokens=total, sequence=sequence, gradient_accumulation_steps=total//(sequence * batch),
-                memory_limit_bytes=int(identity['memory_bytes'] * 0.88), peak_memory_bytes=80_000_000_000,
+                memory_limit_bytes=int(identity['memory_bytes'] * 0.88), peak_memory_bytes=47_000_000_000 if mig else 80_000_000_000,
                 parameters=1_384_122_122, flops_per_token=10_000_000_000, measured_optimizer_steps=3,
                 optimizer_step_seconds=[duration * 1.1, duration * 0.9, duration],
                 median_optimizer_step_seconds=duration, tokens_per_second=total/duration,
@@ -70,7 +77,10 @@ def scenario(monkeypatch):
             dict(mode='base', batch=32, status='OOM', plan_sha256=plan['sha256']),
             row('sft', 4, 2.0),
         ]
-        free = 500_000_000_000
+        if mig:
+            candidates.extend((row('base', 1, 21.), row('base', 2, 15.)))
+            candidates[2]['peak_memory_bytes'] = 68_000_000_000
+        free = 271_600_000_000 if mig else 500_000_000_000
         summary = training_plan.probe_summary(plan, identity, backend, candidates, free)
         report = signed_document(dict(schema=training_plan.HARDWARE_SCHEMA, plan_sha256=plan['sha256'],
             hardware=identity, attention_backend=backend, backend_cache=str(cache),
@@ -82,7 +92,8 @@ def test_recompute_all_candidates_and_budgets(scenario):
     plan, report = scenario
     assert report['selected_device_batch_size'] == 8
     assert report['estimated_training_hours'] == pytest.approx((1000*10 + 20*2)*1.35/3600)
-    assert report['estimated_checkpoint_bytes'] == 1_384_122_122*16*18
+    # 8 base checkpoints, 5 SFT, a spare slot and 24 GiB of working space.
+    assert report['estimated_checkpoint_bytes'] == 14 * 14_027_537_336 + (24 << 30)
     base_cmd, _ = commands(plan, 8)
     assert '--horizon-policy=actual-v1' in base_cmd
     assert not training_plan.check_plan(plan)['production_launch_ready']
@@ -225,3 +236,35 @@ def test_consistently_understated_parameter_count_cannot_reduce_disk_reserve(sce
     rows = [dict(row, parameters=100) for row in report['candidates']]
     with pytest.raises(ValueError, match='parameter count'):
         training_plan.probe_summary(plan, report['hardware'], report['attention_backend'], rows, 1024**4)
+
+
+@pytest.mark.parametrize('scenario', ['mig'], indirect=True)
+def test_mig_end_to_end_admission_and_rejection(scenario):
+    plan, report = scenario
+    assert training_plan.check_plan(plan, report)['production_launch_ready']
+    assert report['selected_device_batch_size'] == 8
+    assert report['estimated_checkpoint_bytes'] < report['disk_free_bytes']
+    assert plan['environment']['BELKA_SDPA_BACKEND'] == 'cudnn'
+    assert plan['environment']['BELKA_CUDA_MEMORY_FRACTION'] == '0.88'
+    assert plan['environment']['HF_HUB_OFFLINE'] == '1'
+    assert plan['environment']['NANOCHAT_DTYPE'] == 'bfloat16'
+    for changes in ({'sm_count': 60}, {'memory_bytes': 140_000_000_000},
+                    {'name': 'NVIDIA H200 NVL'}, {'name': 'NVIDIA H200 NVL MIG 3g.71gb'},
+                    {'compute_capability': [8, 0]}, {'uuid': 'unavailable'}):
+        other = signed_copy(report, hardware=dict(report['hardware'], **changes))
+        with pytest.raises(ValueError):
+            training_plan.check_plan(plan, other)
+    with pytest.raises(ValueError, match='attention backend'):
+        training_plan.probe_summary(plan, report['hardware'],
+            dict(report['attention_backend'], sdpa_dispatch_flags={}), report['candidates'], 271_000_000_000)
+    with pytest.raises(ValueError, match='storage budget'):
+        training_plan.check_plan(signed_copy(plan, checkpoint_budget={'required_free_bytes': 1}))
+    with pytest.raises(ValueError, match='disagrees'):
+        training_plan.check_plan(plan, signed_copy(report, disk_free_bytes=report['estimated_checkpoint_bytes']))
+    with pytest.raises(ValueError, match='profile'):
+        training_plan.check_plan(signed_copy(plan, profile_config=dict(plan['profile_config'], device='full')))
+    with pytest.raises(ValueError, match='environment'):
+        training_plan.check_plan(signed_copy(plan, environment=dict(plan['environment'], NANOCHAT_DTYPE='float16')))
+    with pytest.raises(ValueError, match='identity|model|device'):
+        training_plan.check_plan(plan, signed_copy(report, hardware=dict(report['hardware'],
+            uuid='12345678-1000-2000-3000-0123456789ac')))

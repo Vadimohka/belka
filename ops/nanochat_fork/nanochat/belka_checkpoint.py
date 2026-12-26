@@ -144,6 +144,38 @@ def _apply_rng_state(prepared):
         np.random.set_state(prepared['numpy'])
 
 
+def _check_save_space(directory, model, optimizer, metadata_size, world):
+    """Guard each future planned save before creating even a pending marker."""
+    import shutil
+    import torch
+
+    slot = os.environ.get('BELKA_CHECKPOINT_SLOT_BYTES')
+    floor = os.environ.get('BELKA_DISK_FLOOR_BYTES')
+    if slot is None and floor is None:
+        return
+    if world != 1 or not slot or not floor or int(slot) < 1 or int(floor) < 1:
+        raise ValueError('invalid single-device disk policy')
+    slot, floor = int(slot), int(floor)
+    # torch.save persists an entire storage even for a tensor view. Count all
+    # references conservatively and include rank-local and shared metadata.
+    def tensor_bytes(obj):
+        if isinstance(obj, torch.Tensor):
+            return obj.untyped_storage().nbytes()
+        if isinstance(obj, dict):
+            return sum(map(tensor_bytes, obj.values()))
+        if isinstance(obj, (tuple, list)):
+            return sum(map(tensor_bytes, obj))
+        return 0
+    size = tensor_bytes(model) + tensor_bytes(optimizer) + 2 * metadata_size + (8 << 20)
+    if size > slot:
+        raise ValueError('checkpoint tensors exceed the planned disk slot')
+    parent = directory
+    while not parent.exists():
+        parent = parent.parent
+    if shutil.disk_usage(parent).free <= slot + floor:
+        raise ValueError('insufficient free disk to commit a checkpoint while preserving headroom')
+
+
 def save_checkpoint(checkpoint_dir,step,model_data,optimizer_data,meta_data,rank=0):
     import torch.distributed as dist
     world=dist.get_world_size() if dist.is_initialized() else 1
@@ -162,6 +194,7 @@ def save_checkpoint(checkpoint_dir,step,model_data,optimizer_data,meta_data,rank
         # cursors, optimizer contents or RNG across ranks.
         metadata_bytes=json.dumps(meta_data,ensure_ascii=False,sort_keys=True,allow_nan=False).encode('utf-8')
         _decode_checkpoint_metadata(metadata_bytes)
+        _check_save_space(directory, model_data, optimizer_data, len(metadata_bytes), world)
         request.update(step=step, identity=_tokenizer_artifacts())
     except Exception as exc:
         request['error']=f'{type(exc).__name__}: {exc}'

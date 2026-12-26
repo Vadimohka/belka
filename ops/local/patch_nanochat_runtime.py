@@ -124,6 +124,14 @@ def add_sampling_controls(text):
 
 def patch_attention_dispatch(text):
     """Backport upstream 6aa9410's device guard with Belka's validated cache path."""
+    text = replace_once(text, '_fa3 = _load_flash_attention_3()', """import os
+_sdpa_backend = os.environ.get('BELKA_SDPA_BACKEND')
+if _sdpa_backend:
+    from nanochat.belka_attention import select_cuda_sdpa
+    select_cuda_sdpa(_sdpa_backend, os.environ.get('BELKA_CUDA_MEMORY_FRACTION'))
+    _fa3 = None  # The MIG profile uses installed libraries, no Hub lookup.
+else:
+    _fa3 = _load_flash_attention_3()""")
     text = replace_once(text,
         '    if USE_FA3:\n        return _fa3.flash_attn_func(',
         '    if USE_FA3 and q.is_cuda:\n        return _fa3.flash_attn_func(')
@@ -147,6 +155,26 @@ def patch_attention_dispatch(text):
         'from nanochat.belka_attention import sdpa_attention as _sdpa_attention\n'
         'from nanochat.belka_attention import fallback_with_kvcache as _fallback_with_kvcache\n'
         'from types import SimpleNamespace\n')
+
+
+def patch_mig_metrics(text):
+    """Report achieved throughput without assigning a full-board peak to a MIG slice."""
+    text = replace_once(text,
+        '    gpu_peak_flops = get_peak_flops(gpu_device_name)\n'
+        '    print0(f"GPU: {gpu_device_name} | Peak FLOPS (BF16): {gpu_peak_flops:.2e}")',
+        """    if "MIG" in gpu_device_name.upper():
+        gpu_peak_flops = None
+        print0(f"GPU: {gpu_device_name} | reporting achieved TFLOP/s")
+    else:
+        gpu_peak_flops = get_peak_flops(gpu_device_name)
+        print0(f"GPU: {gpu_device_name} | Peak FLOPS (BF16): {gpu_peak_flops:.2e}")""")
+    text = replace_once(text, '    mfu = 100 * flops_per_sec / (gpu_peak_flops * ddp_world_size)',
+        """    mfu = 100 * flops_per_sec / (gpu_peak_flops * ddp_world_size) if gpu_peak_flops else None
+    throughput = f"bf16_mfu: {mfu:.2f}" if mfu is not None else f"TFLOP/s: {flops_per_sec / 1e12:.2f}" """.rstrip())
+    label = 'bf16_mfu' if ' | bf16_mfu: ' in text else 'mfu'
+    text = replace_once(text, ' | ' + label + ': {mfu:.2f} | epoch:', ' | {throughput} | epoch:')
+    return replace_once(text, '"train/mfu": mfu,',
+        '**({"train/mfu": mfu} if mfu is not None else {"train/achieved_tflops": flops_per_sec / 1e12}),')
 
 
 def patch_training_horizon(text):
@@ -506,7 +534,10 @@ def use_calculator(expr):
     base=replace_once(base, '    if last_step or (step > 0 and step != args.resume_from_step and args.save_every > 0 and step % args.save_every == 0):', '    if step != args.resume_from_step and (last_step or stopping or (step > 0 and args.save_every > 0 and step % args.save_every == 0)):')
     base=replace_once(base, '    if last_step:\n        break', '    if last_step or stopping:\n        break')
     base=replace_once(base, 'assert total_batch_size % world_tokens_per_fwdbwd == 0, f"total_batch_size ({total_batch_size}) must be a multiple of {world_tokens_per_fwdbwd}."', 'validate_batch(args.device_batch_size, args.max_seq_len, ddp_world_size, total_batch_size, args.eval_tokens if args.eval_every > 0 else None)')
-    output['scripts/base_train.py']=add_early_stopping(base, 'base')
+    base = replace_once(base, 'if using_fa3:', """if os.environ.get('BELKA_SDPA_BACKEND'):
+    print0(f"Using PyTorch SDPA ({os.environ['BELKA_SDPA_BACKEND']})")
+elif using_fa3:""")
+    output['scripts/base_train.py']=add_early_stopping(patch_mig_metrics(base), 'base')
     output['nanochat/loss_eval.py'] = 'from nanochat.belka_metrics import evaluate_bpb\n'
     output['scripts/infer_bench.py']=load_tool('patch_nanochat_inference_benchmark').patch_infer_bench(
         originals['scripts/infer_bench.py'])
@@ -526,6 +557,9 @@ def use_calculator(expr):
         'args = parser.parse_args()\nif args.num_iterations < 1:\n    raise ValueError("Belka SFT requires an explicit positive optimizer-step budget: --num-iterations")\nfrom nanochat.belka_runtime import normalize_supervised_gradients')
     # Upstream's loader is replaced wholesale by SFTBatchStream. Do not patch
     # dead code or expose inert switches for English training tasks.
+    sft = replace_once(sft, 'if not HAS_FA3:', """if os.environ.get('BELKA_SDPA_BACKEND'):
+    print0(f"Using PyTorch SDPA ({os.environ['BELKA_SDPA_BACKEND']})")
+elif not HAS_FA3:""")
     sft = ''.join(line for line in sft.splitlines(keepends=True)
                   if not line.startswith(('from tasks.gsm8k ', 'from tasks.mmlu ', 'from tasks.smoltalk ',
                                           'parser.add_argument("--mmlu-epochs"', 'parser.add_argument("--gsm8k-epochs"')))
@@ -547,7 +581,7 @@ def use_calculator(expr):
     sft=sft.replace('ema_beta**(step + 1)', 'ema_beta**step')
     sft=preserve_sft_warm_start_decay(sft)
     sft=refresh_sft_scaler_checks(sft)
-    output['scripts/chat_sft_be.py']=add_early_stopping(add_sft_resume(sft), 'sft')
+    output['scripts/chat_sft_be.py']=add_early_stopping(add_sft_resume(patch_mig_metrics(sft)), 'sft')
     common=scratch/'common.py';common.write_text(originals['nanochat/common.py'],encoding='utf-8')
     if not load_tool('patch_nanochat_branding').patch_common(common)['ok']: raise ValueError('branding failed')
     common_text=common.read_text(encoding='utf-8')

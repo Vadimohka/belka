@@ -140,7 +140,7 @@ def test_environment_repair_never_deletes_assets():
     assert 'exit 2' in next(line for line in text.splitlines() if '--delete-checkpoints)' in line)
 
 
-@pytest.mark.parametrize('name', ['smoke', 'h200_quality', 'h200_max', 'h200_large'])
+@pytest.mark.parametrize('name', ['smoke', 'h200_quality', 'h200_max', 'h200_large', 'h200_mig_71gb'])
 def test_profile_disk_budget_uses_exact_model_size(runtime, monkeypatch, name):
     torch = pytest.importorskip('torch')
     monkeypatch.syspath_prepend(str(runtime))
