@@ -21,11 +21,11 @@ def test_h200_help_is_read_only(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_dispatcher_uses_plan_python_with_both_argument_forms(tmp_path):
+def test_dispatcher_never_executes_python_from_plan(tmp_path):
     import json
     import subprocess
     runtime_python = tmp_path/'plan-python'
-    runtime_python.write_text('#!/bin/sh\nprintf "PLAN_PYTHON\\n"\n')
+    runtime_python.write_text('#!/bin/sh\ntouch "$0.executed"\n')
     runtime_python.chmod(0o755)
     fallback_python = tmp_path/'fallback-python'
     fallback_python.write_text('#!/bin/sh\nprintf "FALLBACK\\n"\n')
@@ -35,7 +35,8 @@ def test_dispatcher_uses_plan_python_with_both_argument_forms(tmp_path):
     for args in (['--plan', str(plan)], ['--plan='+str(plan)]):
         p = subprocess.run(['bash', str(PACK/'ops/local/run_belka_h200_maxquality.sh'), 'check', *args],
                            env=env, capture_output=True, text=True)
-        assert p.returncode == 0 and p.stdout.strip() == 'PLAN_PYTHON'
+        assert p.returncode == 0 and p.stdout.strip() == 'FALLBACK'
+        assert not (tmp_path/'plan-python.executed').exists()
 
 
 def test_legacy_3070_scripts_keep_explicit_fp16():

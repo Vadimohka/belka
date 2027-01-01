@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="be">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -7,324 +7,267 @@
     <link rel="icon" type="image/svg+xml" href="/logo.svg">
     <style>
         :root {
-            color-scheme: light;
+            --paper: #fcfbf8; --ink: #292521; --muted: #716961; --line: #dfdbd3;
+            --wash: #f2efe9; --panel: #fff; --red: #ab253a; --green: #27765e;
         }
-
-        * {
-            box-sizing: border-box;
+        @media (prefers-color-scheme: dark) {
+            :root {
+                color-scheme: dark;
+                --paper: #191818; --ink: #f7f3ed; --muted: #b6afa8; --line: #464240;
+                --wash: #2a2726; --panel: #232120; --red: #ff8995; --green: #7bc5a0;
+            }
         }
-
-        html, body{
-            height: 100%;
-            margin: 0;
-        }
-
+        * {box-sizing: border-box}
         body {
-            font-family: ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
-            background-color: #ffffff;
-            color: #111827;
-            min-height: 100dvh;
-            margin: 0;
-            display: flex;
-            flex-direction: column;
+            margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+            color: var(--ink); background: var(--paper); font: 16px/1.5 system-ui, sans-serif;
         }
-
-        .header {
-            background-color: #ffffff;
-            padding: 1.25rem 1.5rem;
+        [hidden] {display: none !important}
+        button, textarea, input {color: inherit; background: none; font: inherit; border: 0}
+        button {cursor: pointer; border-radius: .6rem; padding: .5rem .75rem; font-size: .88rem; font-weight: 500}
+        button:hover:enabled {background: var(--wash)}
+        button:disabled {opacity: .45; cursor: default}
+        :focus-visible {outline: 2px solid var(--red); outline-offset: 3px}
+        svg {display: block; flex-shrink: 0}
+        header, .row, .actions, .composer, .hint {
+            display: flex; align-items: center; gap: .65rem;
         }
-
-        .header-left {
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
+        header, .hint, .split {justify-content: space-between}
+        header {padding: 1.15rem clamp(1rem, 3.2vw, 3rem); border-bottom: 1px solid var(--line)}
+        h1 {margin: 0; font-size: 1.45rem; line-height: 1; letter-spacing: -.05em}
+        .ornament {color: var(--red); fill: currentColor}
+        .muted, .hint, .actions button {color: var(--muted); font-size: .8rem}
+        #status::before {
+            content: ''; display: inline-block; width: .45rem; height: .45rem; margin-right: .4rem;
+            border-radius: 100%; background: currentColor; vertical-align: .1em;
         }
-
-        .header-logo {
-            height: 32px;
-            width: auto;
+        #status[data-state=ready]::before {background: var(--green)}
+        #status[data-state=offline]::before {background: var(--red)}
+        #settingsButton, .close {padding: .6rem}
+        #newButton {border: 1px solid var(--line); background: var(--panel); gap: .4rem}
+        #newButton:hover {border-color: var(--muted)}
+        main {flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain}
+        .column {width: min(100% - 2.4rem, 46rem); margin-inline: auto}
+        #welcome {text-align: center; margin: auto; max-width: 100%}
+        .band {display: flex; justify-content: center; align-items: center; gap: .65rem; margin-bottom: 1.35rem}
+        .band::before,.band::after {content: ''; width: 3rem; height: 1px; background: var(--red)}
+        #welcome h2 {
+            font: 500 clamp(2rem,4.6vw,3.55rem)/1.1 Georgia, serif; margin: 0 0 1rem;
+            letter-spacing: -.035em; text-wrap: balance;
         }
-
-        .header h1 {
-            font-size: 1.25rem;
-            font-weight: 600;
-            margin: 0;
-            color: #111827;
+        #welcome p {margin: 0 auto 2rem; color: var(--muted); text-wrap: balance}
+        #suggestions {display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center}
+        #suggestions button {border: 1px solid var(--line); border-radius: 2rem; padding: .55rem 1rem}
+        .chat {display: flex; flex-direction: column; min-height: 100%; padding-block: 2rem}
+        #chatWrapper:empty {display: none}
+        .message {margin-bottom: 1.5rem; overflow-wrap: anywhere}
+        .message:last-child {margin: 0}
+        .content {white-space: pre-wrap; line-height: 1.65}
+        .user {display: flex; flex-direction: column; align-items: flex-end}
+        .user .content {
+            background: var(--wash); padding: .75rem 1.1rem; border-radius: 1.2rem 1.2rem .25rem 1.2rem;
+            max-width: 85%;
         }
-
-        .new-conversation-btn {
-            width: 32px;
-            height: 32px;
-            padding: 0;
-            border: 1px solid #e5e7eb;
-            border-radius: 0.5rem;
-            background-color: #ffffff;
-            color: #6b7280;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: all 0.2s ease;
+        .assistant strong {display: block; margin-bottom: .35rem; font-size: .83rem; color: var(--red)}
+        .actions {gap: .4rem; flex-wrap: wrap; margin-top: .35rem}
+        .actions button {padding: .25rem .4rem}
+        .actions button:hover {color: var(--ink)}
+        .actions span {font: .75rem ui-monospace, monospace; color: var(--muted)}
+        footer {padding-bottom: calc(1.3rem + env(safe-area-inset-bottom))}
+        #notice {white-space: pre-wrap; overflow-y: auto; max-height: 22dvh; padding: .75rem 0; font-size: .9rem}
+        #notice.error {color: var(--red)}
+        .composer {
+            align-items: flex-end; gap: .5rem; padding: .65rem; background: var(--panel);
+            border: 1px solid var(--line); border-radius: 1.4rem;
+            box-shadow: 0 4px 18px #301b0909;
         }
-
-        .new-conversation-btn:hover {
-            background-color: #f3f4f6;
-            border-color: #d1d5db;
-            color: #374151;
+        .composer:focus-within {border-color: var(--muted)}
+        textarea {
+            flex: 1; resize: none; padding: .5rem; min-width: 0; max-height: min(12rem, 26dvh);
+            line-height: 1.5; outline: none !important;
         }
-
-        .chat-container {
-            flex: 1;
-            overflow-y: auto;
-            background-color: #ffffff;
+        textarea::placeholder {color: var(--muted)}
+        .primary {background: var(--red); color: var(--panel)}
+        .primary:hover:enabled {background: var(--red); filter: brightness(.9)}
+        .composer button {width: 2.5rem; height: 2.5rem; padding: 0; display: grid; place-items: center; border-radius: 50%}
+        .hint {margin: .6rem .5rem 0; flex-wrap: wrap; gap: .25rem}
+        #help {font-family: ui-monospace, monospace; color: var(--muted); padding: .12rem .35rem; font-size: .8rem}
+        dialog {
+            width: min(28rem, calc(100% - 2rem)); background: var(--panel); color: var(--ink); border: 0;
+            padding: 1.5rem; border-radius: 1rem; box-shadow: 0 14px 90px #22111a33;
         }
-
-        .chat-wrapper {
-            max-width: 48rem;
-            margin: 0 auto;
-            padding: 2rem 1.5rem 3rem;
-            display: flex;
-            flex-direction: column;
-            gap: 0.75rem;
-        }
-
-        .message {
-            display: flex;
-            justify-content: flex-start;
-            margin-bottom: 0.5rem;
-            color: #0d0d0d;
-        }
-
-        .message.assistant {
-            justify-content: flex-start;
-        }
-
-        .message.user {
-            justify-content: flex-end;
-        }
-
-        .message-content {
-            white-space: pre-wrap;
-            line-height: 1.6;
-            max-width: 100%;
-        }
-
-        .message.assistant .message-content {
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            border-radius: 0.5rem;
-            padding: 0.5rem;
-            margin-left: -0.5rem;
-            transition: background-color 0.2s ease;
-        }
-
-        .message.assistant .message-content:hover {
-            background-color: #f9fafb;
-        }
-
-        .message.user .message-content {
-            background-color: #f3f4f6;
-            border-radius: 1.25rem;
-            padding: 0.8rem 1rem;
-            max-width: 65%;
-            cursor: pointer;
-            transition: background-color 0.2s ease;
-        }
-
-        .message.user .message-content:hover {
-            background-color: #e5e7eb;
-        }
-
-        .message.console .message-content {
-            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', 'Courier New', monospace;
-            font-size: 0.875rem;
-            background-color: #fafafa;
-            padding: 0.75rem 1rem;
-            color: #374151;
-            max-width: 80%;
-        }
-
-        .input-container {
-            background-color: #ffffff;
-            padding: 1rem;
-            padding-bottom: calc(1rem + env(safe-area-inset-bottom))
-        }
-
-        .input-wrapper {
-            max-width: 48rem;
-            margin: 0 auto;
-            display: flex;
-            gap: 0.75rem;
-            align-items: flex-end;
-        }
-
-        .chat-input {
-            flex: 1;
-            padding: 0.8rem 1rem;
-            border: 1px solid #d1d5db;
-            border-radius: 0.75rem;
-            background-color: #ffffff;
-            color: #111827;
-            font-size: 1rem;
-            line-height: 1.5;
-            resize: none;
-            outline: none;
-            min-height: 54px;
-            max-height: 200px;
-            transition: border-color 0.2s ease, box-shadow 0.2s ease;
-        }
-
-        .chat-input::placeholder {
-            color: #9ca3af;
-        }
-
-        .chat-input:focus {
-            border-color: #2563eb;
-            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
-        }
-
-        .send-button {
-            flex-shrink: 0;
-            padding: 0;
-            width: 54px;
-            height: 54px;
-            border: 1px solid #111827;
-            border-radius: 0.75rem;
-            background-color: #111827;
-            color: #ffffff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-        }
-
-        .send-button:hover:not(:disabled) {
-            background-color: #2563eb;
-            border-color: #2563eb;
-        }
-
-        .send-button:disabled {
-            cursor: not-allowed;
-            border-color: #d1d5db;
-            background-color: #e5e7eb;
-            color: #9ca3af;
-        }
-
-        .typing-indicator {
-            display: inline-block;
-            color: #6b7280;
-            letter-spacing: 0.15em;
-        }
-
-        .typing-indicator::after {
-            content: '···';
-            animation: typing 1.4s infinite;
-        }
-
-        @keyframes typing {
-            0%, 60%, 100% { opacity: 0.2; }
-            30% { opacity: 1; }
-        }
-
-        .error-message {
-            background-color: #fee2e2;
-            border: 1px solid #fecaca;
-            color: #b91c1c;
-            padding: 0.75rem 1rem;
-            border-radius: 0.75rem;
-            margin-top: 0.5rem;
+        dialog::backdrop {background: #1d151660}
+        dialog h2 {margin: 0; font-size: 1.25rem}
+        dialog label {display: block; font-size: .9rem}
+        dialog input {display: block; margin-top: .3rem; width: 100%; padding: .55rem; border: 1px solid var(--line); border-radius: .5rem}
+        dialog .grid {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-block: 1rem}
+        dialog p {margin: .5rem 0 .8rem}
+        @media (max-width: 580px) {
+            #newButton span, .keyboard-tip {display: none}
+            header {padding-block: .8rem}
+            .column {width: calc(100% - 1.65rem)}
+            .chat {padding-block: 1.2rem}
+            #welcome p {font-size: .9rem; margin-bottom: 1.3rem}
+            footer {padding-bottom: calc(.6rem + env(safe-area-inset-bottom))}
+            dialog {padding: 1.1rem}
+            .actions button {padding-block: .5rem}
         }
     </style>
 </head>
 <body>
-    <div class="header">
-        <div class="header-left">
-            <button class="new-conversation-btn" onclick="newConversation()" title="New Conversation (Ctrl+Shift+N)">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 5v14"></path>
-                    <path d="M5 12h14"></path>
-                </svg>
-            </button>
+    <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+        <defs>
+            <!-- A stepped eight-point rosette, drawn on a 16 × 16 embroidery grid. -->
+            <symbol id="star" viewBox="0 0 16 16">
+                <path fill-rule="evenodd" d="M7 0h2v2h1v2h2V2h2v2h-2v2h2v1h2v2h-2v1h-2v2h2v2h-2v-2h-2v2H9v2H7v-2H6v-2H4v2H2v-2h2v-2H2V9H0V7h2V6h2V4H2V2h2v2h2V2h1zM7 5v2H5v2h2v2h2V9h2V7H9V5z"/>
+            </symbol>
+        </defs>
+    </svg>
+    <header>
+        <div class="row">
+            <svg width="28" height="28" class="ornament" aria-hidden="true"><use href="#star"/></svg>
             <h1>Belka</h1>
+            <span class="muted" id="status" role="status">Праверка</span>
         </div>
-        <label>API key <input id="apiKeyInput" type="password" autocomplete="off" placeholder="Only if required" aria-label="API key"></label>
-    </div>
-
-    <div class="chat-container" id="chatContainer">
-        <div class="chat-wrapper" id="chatWrapper">
-            <!-- Messages will be added here -->
-        </div>
-    </div>
-
-    <div class="input-container">
-        <div class="input-wrapper">
-            <textarea
-                id="chatInput"
-                class="chat-input"
-                placeholder="Ask anything"
-                rows="1"
-                onkeydown="handleKeyDown(event)"
-            ></textarea>
-            <button id="sendButton" class="send-button" onclick="sendMessage()" disabled>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M22 2L11 13"></path>
-                    <path d="M22 2l-7 20-4-9-9-4 20-7z"></path>
+        <div class="row">
+            <button id="settingsButton" aria-label="Налады" title="Налады і ключ API" aria-haspopup="dialog">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                    <path d="M2 5h4m4 0h8M2 15h8m4 0h4"/><circle cx="8" cy="5" r="2"/><circle cx="12" cy="15" r="2"/>
                 </svg>
             </button>
+            <button class="row" id="newButton" aria-label="Новая размова" title="Новая размова">
+                <svg width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                    <path d="M9 3v12M3 9h12"/>
+                </svg>
+                <span>Новая размова</span>
+            </button>
         </div>
-    </div>
-
+    </header>
+    <main id="chatContainer">
+        <div class="column chat">
+            <section id="welcome">
+                <div class="band ornament" aria-hidden="true">
+                    <svg width="16" height="16"><use href="#star"/></svg>
+                    <svg width="32" height="32"><use href="#star"/></svg>
+                    <svg width="16" height="16"><use href="#star"/></svg>
+                </div>
+                <h2>Пра што пагаворым?</h2>
+                <p>Я Белка, эксперыментальная беларускамоўная мадэль.</p>
+                <div id="suggestions">
+                    <button data-prompt="Чаму восенню лісце мяняе колер? Растлумач простымі словамі.">Пра прыроду</button>
+                    <button data-prompt="Што азначае выраз «як снег на галаву»? Прывядзі прыклад.">Пра мову</button>
+                    <button data-prompt="Напішы кароткую казку пра вандроўку вавёркі па Белавежскай пушчы.">Скласці казку</button>
+                </div>
+            </section>
+            <div id="chatWrapper" role="log" aria-label="Размова"></div>
+        </div>
+    </main>
+    <footer class="column">
+        <div id="notice" role="status" hidden></div>
+        <div class="row split" id="editBar" hidden>
+            <span class="muted">Адказ заменіць размову з гэтага месца.</span>
+            <button id="cancelEdit">Скасаваць</button>
+        </div>
+        <div class="composer">
+            <textarea id="chatInput" placeholder="Напішыце паведамленне…" rows="1" maxlength="8000" aria-label="Паведамленне"></textarea>
+            <button id="sendButton" class="primary" aria-label="Даслаць" title="Даслаць" disabled>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 20V4m-7 7 7-7 7 7"/>
+                </svg>
+            </button>
+            <button id="stopButton" class="primary" aria-label="Спыніць адказ" title="Спыніць адказ (Esc)" hidden>
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><rect width="14" height="14" rx="2"/></svg>
+            </button>
+        </div>
+        <div class="hint">
+            <span id="budget">Правярайце важныя звесткі.</span>
+            <span class="keyboard-tip">Shift + Enter для новага радка</span>
+            <button id="help" title="Паказаць каманды">/help</button>
+        </div>
+    </footer>
+    <dialog id="settings" aria-labelledby="settingsTitle">
+        <form id="options">
+            <div class="row split">
+                <h2 id="settingsTitle">Налады</h2>
+                <button type="button" class="close" id="close" aria-label="Закрыць">✕</button>
+            </div>
+            <p class="muted">Ключ і паведамленні застаюцца ў памяці старонкі да яе перазагрузкі. Запыты адсылаюцца на гэты сервер.</p>
+            <label>Ключ API<input id="apiKeyInput" type="password" autocomplete="off" placeholder="Калі патрабуе сервер"></label>
+            <div class="grid">
+                <label>Тэмпература<input id="temperature" type="number" step="any" min="0" max="2" required></label>
+                <label>Top-k<input id="topK" type="number" min="0" max="200" required></label>
+                <label>Min-p<input id="minP" type="number" step="any" min="0" max="1" required></label>
+                <label>Seed<input id="seed" type="number" min="0" max="2147483647" placeholder="Выпадковы"></label>
+                <label>Штраф за паўтор<input id="penalty" type="number" step="any" min="1" max="2" required></label>
+                <label>Акно паўтораў<input id="window" type="number" min="1" max="512" required></label>
+            </div>
+            <div class="row split">
+                <button type="button" id="defaults">Скінуць параметры</button>
+                <button class="primary" type="submit">Ужыць</button>
+            </div>
+        </form>
+    </dialog>
     <script>
-        const API_URL = '';
-        const chatContainer = document.getElementById('chatContainer');
-        const chatWrapper = document.getElementById('chatWrapper');
-        const chatInput = document.getElementById('chatInput');
-        const sendButton = document.getElementById('sendButton');
-
-        let messages = [];
-        let isGenerating = false;
-        let currentTemperature = 0.8;
-        let currentTopK = 50;
-
-        function requestHeaders() {
-            const headers = {'Content-Type': 'application/json'};
-            const key = document.getElementById('apiKeyInput').value.trim();
-            if (key) headers.Authorization = `Bearer ${key}`;
-            return headers;
-        }
+        'use strict';
+        const byId = id => document.getElementById(id);
+        const chatContainer = byId('chatContainer'), chatWrapper = byId('chatWrapper');
+        const chatInput = byId('chatInput'), sendButton = byId('sendButton');
+        const settings = byId('settings');
+        const defaults = {temperature: .8, topK: 50, minP: 0, penalty: 1, window: 64, seed: null};
+        let messages = [], generations = [], currentRequest = null, editing = null, apiKey = '';
+        let currentTemperature = defaults.temperature, currentTopK = defaults.topK, currentSeed = null;
+        let currentMinP = defaults.minP, currentRepetitionPenalty = defaults.penalty;
+        let currentRepetitionWindow = defaults.window, lastGeneration = null;
 
         // A network read is neither a UTF-8 character boundary nor an SSE event boundary.
-        async function readSSE(reader, onToken) {
+        async function readSSE(reader, onToken, onMetadata = () => {}) {
             const decoder = new TextDecoder('utf-8', {fatal: true});
-            let buffer = '', complete = false, text = '';
-            function consume(flush = false) {
-                let boundary;
-                while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
-                    const event = buffer.slice(0, boundary);
-                    const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
-                    buffer = buffer.slice(boundary + separator.length);
-                    const payload = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
-                        .map(line => line.slice(5).replace(/^ /, '')).join('\n');
-                    if (!payload) continue;
-                    const data = JSON.parse(payload);
-                    if (data.error) throw new Error(String(data.error));
-                    if (typeof data.token === 'string') { text += data.token; onToken(text); }
-                    if (data.done === true) complete = true;
+            let buffer = '', complete = false, text = '', generation = null, bytes = 0;
+            let data = [], event = '';
+            const invalid = () => { throw new Error('invalid stream'); };
+            function line(value) {
+                if (value) {
+                    const part = value.indexOf(':');
+                    const name = part < 0 ? value : value.slice(0, part);
+                    const field = part < 0 ? '' : value.slice(part + 1).replace(/^ /, '');
+                    if (name === 'data') data.push(field);
+                    if (name === 'event') event = field;
+                    return;
                 }
-                if (flush && buffer.trim()) throw new Error('Incomplete response event');
+                if (data.length) {
+                    if (complete || (event && event !== 'message')) invalid();
+                    const item = JSON.parse(data.join('\n'));
+                    if (!item || typeof item !== 'object' || 'error' in item) invalid();
+                    if ('done' in item) {
+                        if (item.done !== true || 'token' in item) invalid();
+                        generation = item.generation;
+                        if (generation !== undefined && (!generation || !Number.isInteger(generation.seed)
+                                || generation.seed < 0 || generation.seed >= 2147483648)) invalid();
+                        complete = true;
+                    } else {
+                        if (typeof item.token !== 'string' || !item.token || /[\uD800-\uDFFF]/u.test(item.token)) invalid();
+                        text += item.token;
+                        onToken(text);
+                    }
+                }
+                data = [];
+                event = '';
             }
             try {
                 while (true) {
                     const {done, value} = await reader.read();
+                    bytes += value?.byteLength || 0;
+                    if (bytes > 1048576) invalid();
+                    buffer += decoder.decode(value, {stream: !done});
+                    // Hold a trailing CR for a possible LF in the next fragment.
+                    const lastCR = !done && buffer.endsWith('\r');
+                    const lines = (lastCR ? buffer.slice(0, -1) : buffer).split(/\r\n|\r|\n/);
+                    buffer = lines.pop() + (lastCR ? '\r' : '');
+                    for (const part of lines) line(part);
                     if (done) break;
-                    buffer += decoder.decode(value, {stream: true});
-                    consume();
                 }
-                buffer += decoder.decode();
-                consume(true);
-                if (!complete || !text.trim()) throw new Error('The response ended without a complete answer');
+                if (buffer.trim() || data.length || !complete || !text.trim()) invalid();
+                if (generation) onMetadata(generation);
                 return text;
             } catch (error) {
                 await reader.cancel().catch(() => {});
@@ -332,271 +275,307 @@
             }
         }
 
-        chatInput.addEventListener('input', function() {
-            this.style.height = 'auto';
-            this.style.height = Math.min(this.scrollHeight, 200) + 'px';
-            sendButton.disabled = !this.value.trim() || isGenerating;
-        });
-
-        function handleKeyDown(event) {
-            if (event.key === 'Enter' && !event.shiftKey) {
+        chatInput.addEventListener('input', resizeInput);
+        chatInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
                 event.preventDefault();
                 sendMessage();
             }
-        }
-
-        document.addEventListener('keydown', function(event) {
-            // Ctrl+Shift+N for new conversation
-            if (event.ctrlKey && event.shiftKey && event.key === 'N') {
+        });
+        document.addEventListener('keydown', event => {
+            if (settings.open) return;
+            if (event.key === 'Escape' && currentRequest) stop();
+            if (event.ctrlKey && event.shiftKey && event.code === 'KeyN') {
                 event.preventDefault();
-                if (!isGenerating) {
-                    newConversation();
-                }
+                newConversation();
             }
         });
+        byId('newButton').onclick = newConversation;
+        sendButton.onclick = sendMessage;
+        byId('stopButton').onclick = stop;
+        byId('help').onclick = () => handleSlashCommand('/help');
+        byId('cancelEdit').onclick = () => setEdit(null);
+        for (const button of byId('suggestions').children) {
+            button.onclick = () => {
+                chatInput.value = button.dataset.prompt;
+                resizeInput();
+                chatInput.focus();
+            };
+        }
+
+        function populate(options) {
+            for (const [id, value] of Object.entries(options)) byId(id).value = value ?? '';
+        }
+
+        byId('defaults').onclick = () => populate(defaults);
+        byId('settingsButton').onclick = () => {
+            byId('apiKeyInput').value = apiKey;
+            populate({temperature: currentTemperature, topK: currentTopK, minP: currentMinP,
+                penalty: currentRepetitionPenalty, window: currentRepetitionWindow, seed: currentSeed});
+            settings.showModal();
+        };
+        byId('close').onclick = () => settings.close();
+        settings.onclose = () => { byId('apiKeyInput').value = ''; };
+        byId('options').onsubmit = event => {
+            event.preventDefault();
+            apiKey = byId('apiKeyInput').value.trim();
+            currentTemperature = byId('temperature').valueAsNumber;
+            currentTopK = byId('topK').valueAsNumber;
+            currentSeed = byId('seed').value === '' ? null : byId('seed').valueAsNumber;
+            currentMinP = byId('minP').valueAsNumber;
+            currentRepetitionPenalty = byId('penalty').valueAsNumber;
+            currentRepetitionWindow = byId('window').valueAsNumber;
+            settings.close();
+            notice('');
+            chatInput.focus();
+        };
+
+        function resizeInput() {
+            chatInput.style.height = 'auto';
+            chatInput.style.height = chatInput.scrollHeight + 'px';
+            sendButton.disabled = !chatInput.value.trim() || Boolean(currentRequest);
+        }
+
+        function notice(text, error = false) {
+            const box = byId('notice');
+            box.textContent = text;
+            box.classList.toggle('error', error);
+            box.hidden = !text;
+        }
+
+        function setEdit(index) {
+            editing = index;
+            byId('editBar').hidden = index === null;
+            chatInput.value = messages[index]?.content || '';
+            resizeInput();
+            chatInput.focus();
+        }
 
         function newConversation() {
+            currentRequest?.abort();
+            currentRequest = null;
             messages = [];
-            chatWrapper.innerHTML = '';
-            chatInput.value = '';
-            chatInput.style.height = 'auto';
-            sendButton.disabled = false;
-            isGenerating = false;
-            chatInput.focus();
+            generations = [];
+            lastGeneration = null;
+            setEdit(null);
+            notice('');
+            render();
         }
 
-        function addMessage(role, content, messageIndex = null) {
-            const messageDiv = document.createElement('div');
-            messageDiv.className = `message ${role}`;
+        function stop() {
+            currentRequest?.abort();
+        }
 
-            const contentDiv = document.createElement('div');
-            contentDiv.className = 'message-content';
-            contentDiv.textContent = content;
-
-            // Add click handler for user messages to enable editing
-            if (role === 'user' && messageIndex !== null) {
-                contentDiv.setAttribute('data-message-index', messageIndex);
-                contentDiv.setAttribute('title', 'Click to edit and restart from here');
-                contentDiv.addEventListener('click', function() {
-                    if (!isGenerating) {
-                        editMessage(messageIndex);
-                    }
-                });
+        function addMessage(role, text, index = null) {
+            if (role === 'console') return notice(text);
+            const el = document.createElement('article');
+            el.className = 'message ' + role;
+            if (role === 'assistant') {
+                const name = document.createElement('strong');
+                name.textContent = 'Belka';
+                el.append(name);
             }
-
-            // Add click handler for assistant messages to enable regeneration
-            if (role === 'assistant' && messageIndex !== null) {
-                contentDiv.setAttribute('data-message-index', messageIndex);
-                contentDiv.setAttribute('title', 'Click to regenerate this response');
-                contentDiv.addEventListener('click', function() {
-                    if (!isGenerating) {
-                        regenerateMessage(messageIndex);
+            const content = document.createElement('div');
+            content.className = 'content';
+            content.textContent = text;
+            el.append(content);
+            if (index !== null && !currentRequest) {
+                const actions = document.createElement('div');
+                actions.className = 'actions';
+                const action = (label, handler) => {
+                    const button = document.createElement('button');
+                    button.textContent = label;
+                    button.onclick = handler;
+                    actions.append(button);
+                };
+                if (role === 'user') {
+                    action('Рэдагаваць', () => setEdit(index));
+                } else {
+                    action('Паўтарыць', () => generate(messages.slice(0, index), true));
+                    if (navigator.clipboard) action('Скапіяваць', async event => {
+                        const button = event.currentTarget;
+                        try {
+                            await navigator.clipboard.writeText(text);
+                            button.textContent = 'Скапіявана';
+                        } catch { button.textContent = 'Не ўдалося скапіяваць'; }
+                        setTimeout(() => { button.textContent = 'Скапіяваць'; }, 1800);
+                    });
+                    const metadata = generations[index];
+                    if (metadata) {
+                        const seed = document.createElement('span');
+                        seed.textContent = 'Seed ' + metadata.seed;
+                        content.title = seed.textContent;
+                        actions.append(seed);
                     }
-                });
+                }
+                el.append(actions);
             }
+            chatWrapper.append(el);
+            return content;
+        }
 
-            messageDiv.appendChild(contentDiv);
-            chatWrapper.appendChild(messageDiv);
-
+        function render(history = messages) {
+            const busy = Boolean(currentRequest);
+            chatWrapper.replaceChildren();
+            byId('welcome').hidden = Boolean(history.length);
+            byId('editBar').hidden = busy || editing === null;
+            byId('stopButton').hidden = !busy;
+            byId('help').disabled = byId('settingsButton').disabled = busy;
+            sendButton.hidden = busy;
+            chatInput.readOnly = busy;
+            byId('budget').textContent = 'Правярайце важныя звесткі.';
+            history.forEach(({role, content}, index) => addMessage(role, content, index));
+            resizeInput();
             chatContainer.scrollTop = chatContainer.scrollHeight;
-            return contentDiv;
-        }
-
-        function editMessage(messageIndex) {
-            // Find the message in the messages array
-            if (messageIndex < 0 || messageIndex >= messages.length) return;
-
-            const messageToEdit = messages[messageIndex];
-            if (messageToEdit.role !== 'user') return;
-
-            // Copy message content to input
-            chatInput.value = messageToEdit.content;
-            chatInput.style.height = 'auto';
-            chatInput.style.height = Math.min(chatInput.scrollHeight, 200) + 'px';
-
-            // Remove this message and all subsequent messages from the array
-            messages = messages.slice(0, messageIndex);
-
-            // Remove message elements from DOM starting from messageIndex
-            const allMessages = chatWrapper.querySelectorAll('.message');
-            for (let i = messageIndex; i < allMessages.length; i++) {
-                allMessages[i].remove();
-            }
-
-            // Enable send button and focus input
-            sendButton.disabled = false;
-            chatInput.focus();
-        }
-
-        async function generateAssistantResponse() {
-            isGenerating = true;
-            sendButton.disabled = true;
-
-            const assistantContent = addMessage('assistant', '');
-            assistantContent.innerHTML = '<span class="typing-indicator"></span>';
-
-            try {
-                const headers = requestHeaders();
-                const budgetResponse = await fetch(`${API_URL}/chat/budget`, {
-                    method: 'POST', headers, body: JSON.stringify({messages})
-                });
-                if (!budgetResponse.ok) throw new Error(`Request rejected (${budgetResponse.status}). Check the API key or shorten the conversation.`);
-                const budget = await budgetResponse.json();
-                const response = await fetch(`${API_URL}/chat/completions`, {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify({
-                        messages: messages,
-                        temperature: currentTemperature,
-                        top_k: currentTopK,
-                        max_tokens: budget.max_tokens
-                    }),
-                });
-
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-
-                const reader = response.body.getReader();
-                assistantContent.textContent = '';
-                const fullResponse = await readSSE(reader, text => {
-                    assistantContent.textContent = text;
-                    chatContainer.scrollTop = chatContainer.scrollHeight;
-                });
-
-                const assistantMessageIndex = messages.length;
-                messages.push({ role: 'assistant', content: fullResponse });
-
-                // Add click handler to regenerate this assistant message
-                assistantContent.setAttribute('data-message-index', assistantMessageIndex);
-                assistantContent.setAttribute('title', 'Click to regenerate this response');
-                assistantContent.addEventListener('click', function() {
-                    if (!isGenerating) {
-                        regenerateMessage(assistantMessageIndex);
-                    }
-                });
-
-            } catch (error) {
-                assistantContent.textContent = `Error: ${error.message}. Your message is ready to retry.`;
-                // Roll back the unanswered user turn; a second send must not create user/user roles.
-                const failed = messages.pop();
-                if (failed && failed.role === 'user') {
-                    chatInput.value = failed.content;
-                    const elements = chatWrapper.querySelectorAll('.message');
-                    if (elements.length >= 2) elements[elements.length - 2].remove();
-                }
-                assistantContent.parentElement.classList.remove('message');
-            } finally {
-                isGenerating = false;
-                sendButton.disabled = !chatInput.value.trim();
-            }
-        }
-
-        async function regenerateMessage(messageIndex) {
-            // Find the message in the messages array
-            if (messageIndex < 0 || messageIndex >= messages.length) return;
-
-            const messageToRegenerate = messages[messageIndex];
-            if (messageToRegenerate.role !== 'assistant') return;
-
-            // Remove this message and all subsequent messages from the array
-            messages = messages.slice(0, messageIndex);
-
-            // Remove message elements from DOM starting from messageIndex
-            const allMessages = chatWrapper.querySelectorAll('.message');
-            for (let i = messageIndex; i < allMessages.length; i++) {
-                allMessages[i].remove();
-            }
-
-            // Regenerate the assistant response
-            await generateAssistantResponse();
         }
 
         function handleSlashCommand(command) {
-            const parts = command.trim().split(/\s+/);
-            const cmd = parts[0].toLowerCase();
-            const arg = parts[1];
-
-            if (cmd === '/temperature') {
-                if (arg === undefined) {
-                    addMessage('console', `Current temperature: ${currentTemperature}`);
+            const [cmd, value, ...extra] = command.toLowerCase().trim().split(/\s+/);
+            if (cmd === '/clear') newConversation();
+            else if (cmd === '/help') {
+                addMessage('console', [
+                    '/temperature 0–2 · тэмпература', '/topk 0–200 · колькасць кандыдатаў',
+                    '/seed 0–2147483647 або random · пачатковае значэнне',
+                    '/minp 0–1 · парог імавернасці', '/repeat 1–2 · штраф за паўтор',
+                    '/repeatwindow 1–512 · акно паўтораў', '/clear · новая размова',
+                    'Каманда без параметра паказвае бягучае значэнне.'
+                ].join('\n'));
+            } else {
+                const controls = {
+                    '/temperature': [currentTemperature, 0, 2, false, v => currentTemperature = v],
+                    '/topk': [currentTopK, 0, 200, true, v => currentTopK = v],
+                    '/seed': [currentSeed, 0, 2147483647, true, v => currentSeed = v],
+                    '/minp': [currentMinP, 0, 1, false, v => currentMinP = v],
+                    '/repeat': [currentRepetitionPenalty, 1, 2, false, v => currentRepetitionPenalty = v],
+                    '/repeatwindow': [currentRepetitionWindow, 1, 512, true, v => currentRepetitionWindow = v]
+                };
+                if (!Object.hasOwn(controls, cmd)) return false;
+                const [previous, low, high, whole, set] = controls[cmd];
+                const n = Number(value);
+                if (value === undefined) {
+                    const last = cmd === '/seed' && lastGeneration ? ' · Апошні seed ' + lastGeneration.seed : '';
+                    addMessage('console', cmd + ' ' + (previous ?? 'random') + last);
+                } else if (cmd === '/seed' && value === 'random' && !extra.length) {
+                    set(null);
+                    addMessage('console', '/seed random');
+                } else if (extra.length || !Number.isFinite(n) || n < low || n > high ||
+                        (whole && !/^\d+$/.test(value))) {
+                    addMessage('console', 'Увядзіце ' + (whole ? 'цэлы лік' : 'лік') + ' ад ' + low + ' да ' + high + '.');
                 } else {
-                    const temp = parseFloat(arg);
-                    if (isNaN(temp) || temp < 0 || temp > 2) {
-                        addMessage('console', 'Invalid temperature. Must be between 0.0 and 2.0');
-                    } else {
-                        currentTemperature = temp;
-                        addMessage('console', `Temperature set to ${currentTemperature}`);
-                    }
+                    set(n);
+                    addMessage('console', cmd + ' ' + n);
                 }
-                return true;
-            } else if (cmd === '/topk') {
-                if (arg === undefined) {
-                    addMessage('console', `Current top-k: ${currentTopK}`);
-                } else {
-                    const topk = parseInt(arg);
-                    if (isNaN(topk) || topk < 1 || topk > 200) {
-                        addMessage('console', 'Invalid top-k. Must be between 1 and 200');
-                    } else {
-                        currentTopK = topk;
-                        addMessage('console', `Top-k set to ${currentTopK}`);
-                    }
-                }
-                return true;
-            } else if (cmd === '/clear') {
-                newConversation();
-                return true;
-            } else if (cmd === '/help') {
-                addMessage('console',
-                    'Available commands:\n' +
-                    '/temperature - Show current temperature\n' +
-                    '/temperature <value> - Set temperature (0.0-2.0)\n' +
-                    '/topk - Show current top-k\n' +
-                    '/topk <value> - Set top-k (1-200)\n' +
-                    '/clear - Clear conversation\n' +
-                    '/help - Show this help message'
-                );
-                return true;
             }
-            return false;
+            return true;
         }
 
         async function sendMessage() {
-            const message = chatInput.value.trim();
-            if (!message || isGenerating) return;
-
-            // Handle slash commands
-            if (message.startsWith('/')) {
-                chatInput.value = '';
-                chatInput.style.height = 'auto';
-                handleSlashCommand(message);
+            const text = chatInput.value.trim();
+            if (!text || currentRequest) return;
+            if (text.startsWith('/')) {
+                if (handleSlashCommand(text)) chatInput.value = '';
+                else notice('Невядомая каманда. Спіс каманд адкрываецца праз /help.', true);
+                resizeInput();
                 return;
             }
-
-            chatInput.value = '';
-            chatInput.style.height = 'auto';
-
-            const userMessageIndex = messages.length;
-            messages.push({ role: 'user', content: message });
-            addMessage('user', message, userMessageIndex);
-
-            await generateAssistantResponse();
+            const prompt = messages.slice(0, editing ?? messages.length);
+            prompt.push({role: 'user', content: text});
+            await generate(prompt, false);
         }
 
-        sendButton.disabled = false;
+        async function generate(prompt, retry) {
+            if (currentRequest) return;
+            // Keep the committed transcript intact until the complete SSE stream validates.
+            const controller = new AbortController();
+            const {signal} = controller;
+            currentRequest = controller;
+            const draft = chatInput.value;
+            chatInput.value = '';
+            render(prompt);
+            notice('');
+            const answer = addMessage('assistant', 'Пішу адказ…');
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            const headers = {'Content-Type': 'application/json'};
+            if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+            let failure;
+            async function post(url, body) {
+                const response = await fetch(url, {
+                    signal, headers, method: 'POST', body: JSON.stringify(body), redirect: 'error'
+                });
+                if (!response.ok) {
+                    failure = ({
+                        401: 'Праверце ключ API у наладах.',
+                        400: 'Скараціце паведамленне або пачніце новую размову.',
+                        413: 'Паведамленне занадта доўгае.',
+                        422: 'Праверце паведамленне і параметры ў наладах.',
+                        503: 'Сервер заняты. Паспрабуйце крыху пазней.'
+                    })[response.status];
+                    throw new Error('request failed');
+                }
+                return response;
+            }
+            try {
+                const budget = await (await post('/chat/budget', {messages: prompt})).json();
+                if (signal.aborted) return;
+                byId('budget').textContent = 'Кантэкст ' + budget.prompt_tokens + ' / ' + budget.context_tokens
+                    + ' · Да ' + budget.max_tokens + ' токенаў на адказ';
+                const response = await post('/chat/completions', {
+                    messages: prompt, temperature: currentTemperature, top_k: currentTopK, seed: currentSeed,
+                    min_p: currentMinP, repetition_penalty: currentRepetitionPenalty,
+                    repetition_window: currentRepetitionWindow, max_tokens: budget.max_tokens
+                });
+                if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+                    throw new Error('unexpected response');
+                }
+                let generation = null;
+                const text = await readSSE(response.body.getReader(), partial => {
+                    if (signal.aborted) return;
+                    const nearEnd = chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight < 72;
+                    answer.textContent = partial;
+                    if (nearEnd) chatContainer.scrollTop = chatContainer.scrollHeight;
+                }, metadata => { generation = metadata; });
+                if (signal.aborted) return;
+                messages = [...prompt, {role: 'assistant', content: text}];
+                generations = generations.slice(0, prompt.length);
+                generations[prompt.length] = lastGeneration = generation;
+                if (retry && editing === null) chatInput.value = draft;
+                editing = null;
+            } catch {
+                if (currentRequest !== controller || signal.aborted) return;
+                chatInput.value = draft;
+                notice(failure || 'Не ўдалося атрымаць адказ цалкам. Паспрабуйце яшчэ раз.', true);
+            } finally {
+                // Starting a new conversation detaches this request, even if fetch completes late.
+                if (currentRequest === controller) {
+                    if (signal.aborted) {
+                        chatInput.value = draft;
+                        notice('Адказ спынены.');
+                    }
+                    currentRequest = null;
+                    render();
+                    chatInput.focus();
+                }
+            }
+        }
 
-        // Autofocus the chat input on page load
+        async function refreshStatus() {
+            const status = byId('status');
+            try {
+                const response = await fetch('/health', {cache: 'no-store', redirect: 'error'});
+                const health = await response.json();
+                if (!response.ok || health.status !== 'ok' || health.ready !== true) throw new Error();
+                status.textContent = health.available_workers ? 'Гатова' : 'Занята';
+                status.dataset.state = health.available_workers ? 'ready' : 'busy';
+            } catch {
+                status.textContent = 'Няма сувязі';
+                status.dataset.state = 'offline';
+            }
+        }
+
+        refreshStatus();
+        window.addEventListener('online', refreshStatus);
+        window.addEventListener('focus', refreshStatus);
         chatInput.focus();
-
-        fetch(`${API_URL}/health`)
-            .then(response => response.json())
-            .then(data => {
-                console.log('Engine status:', data);
-            })
-            .catch(error => {
-                console.error('Engine not available:', error);
-                chatWrapper.innerHTML = '<div class="error-message">Engine not running. Please start engine.py first.</div>';
-            });
     </script>
 </body>
 </html>

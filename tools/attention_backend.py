@@ -76,6 +76,7 @@ def attention_identity():
     identity = {'schema': SCHEMA, 'attention': 'FA3' if kernel else 'SDPA',
                 'compute_dtype': str(COMPUTE_DTYPE), 'torch': torch.__version__,
                 'cuda': torch.version.cuda, 'sdpa_dispatch_flags': flags,
+                'cudnn_version': torch.backends.cudnn.version(),
                 'kernels_version': importlib.metadata.version('kernels') if kernel else None,
                 'kernel': kernel}
     return identity, source

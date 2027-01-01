@@ -199,3 +199,17 @@ def test_patcher_or_identity_failure_stops_server(pack, no_patch):
     assert len(recorded) == 1
     assert recorded[0]['args'][0].endswith('patch_nanochat_runtime.py')
     assert ('--verify-only' in recorded[0]['args']) is no_patch
+
+
+def test_explicit_step_and_no_help_probes(pack):
+    result = run(pack, '--step', '22')
+    assert result.returncode == 0, result.stderr
+    records = calls(pack)
+    assert records[-1]['args'][-2:] == ['--step', '22']
+    assert all('--help' not in record['args'] for record in records)
+
+
+def test_refuse_noninteger_step_before_activation(pack):
+    result = run(pack, '--step', '22.5')
+    assert result.returncode == 2
+    assert not (pack / 'activation.log').exists()

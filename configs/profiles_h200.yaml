@@ -1,5 +1,5 @@
 # Candidate configurations for ONE H200; measured hardware acceptance is required.
-version: 2
+version: 3
 target:
   accelerator: H200
   ngpus: 1
@@ -23,7 +23,7 @@ profiles:
     sft_total_batch_size: 4096
     tokenizer_vocab_size: 32768
     early_stopping_patience: 3
-  h200_max:
+  h200_max: &d24
     description: Larger single-H200 candidate for the expanded cleaned corpus.
     depth: 24
     aspect_ratio: 64
@@ -39,6 +39,18 @@ profiles:
     sft_total_batch_size: 4096
     tokenizer_vocab_size: 32768
     early_stopping_patience: 3
+  h200_mig_71gb:
+    <<: *d24
+    description: Same D24 quality recipe on one H200 MIG 4g.71gb with measured gradient accumulation.
+    device_batch_candidates: [1, 2, 4, 8, 16, 32]
+    device: mig-4g.71gb
+    runtime_env:
+      BELKA_SDPA_BACKEND: cudnn
+      BELKA_TOKENIZER_THREADS: '8'
+      BELKA_TOKENIZER_BATCH: '128'
+      HF_HUB_OFFLINE: '1'
+      HF_DATASETS_OFFLINE: '1'
+      TORCHINDUCTOR_COMPILE_THREADS: '4'
   h200_large:
     description: Optional depth-32 scaling experiment; requires the same measured probe.
     depth: 32
