@@ -52,3 +52,6 @@ dist/context/
 htmlcov/
 tree*.txt
 reports/**/*.xlsx
+
+# Private offline source handoff
+/BELKA_CORPUS/
