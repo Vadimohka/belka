@@ -1,5 +1,7 @@
 # Belka — a Belarusian Language Model trained from scratch
 
+**H200 · BELKA R1** — [current pretraining target and dataset audit](r1/TARGET.md). Launch disabled. Older recipes below are historical.
+
 **Data status.** The October training snapshot has been retired. See the [source handoff and audit](docs/BELKA_PREMERGE_RU.md) and [H200 task](docs/PROMPT_H200_RU.md). Previous prepared.tar paths and counts below are historical.
 
 Belka is a research project building a small Belarusian language model **from scratch**:

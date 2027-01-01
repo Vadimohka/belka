@@ -1,0 +1,6 @@
+*
+!/.gitignore
+!/*.py
+!/TARGET.md
+!/profile.json
+!/target.json

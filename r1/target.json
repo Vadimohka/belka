@@ -1,0 +1,90 @@
+{
+  "base": {
+    "batch_targets": 65536,
+    "decay": 0.1,
+    "micro_positions": 8192,
+    "min_frac": 0.1,
+    "passes": 2,
+    "patience": 3,
+    "peak_lr": 0.0004,
+    "schedule": "cosine",
+    "warmup_frac": 0.02
+  },
+  "data_lock": null,
+  "device": {
+    "backend": "sdpa_per_segment",
+    "compile": false,
+    "count": 1,
+    "memory_limit_fraction": 0.88
+  },
+  "launch": false,
+  "model": {
+    "attention": "full_segment_causal",
+    "context": 2048,
+    "dropout": 0,
+    "eps": 1e-06,
+    "ffn": 2048,
+    "head_dim": 64,
+    "heads": 12,
+    "kv_heads": 12,
+    "layers": 16,
+    "mlp": "swiglu",
+    "qk_rms": "unit_no_gain",
+    "theta": 10000,
+    "tied": true,
+    "width": 768
+  },
+  "model_seed": 20270101,
+  "optimizer": {
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "clip": 1.0,
+    "compute": "bf16",
+    "eps": 1e-08,
+    "master": "fp32",
+    "name": "AdamW"
+  },
+  "quality": {
+    "batch_targets": 65536,
+    "decay": 0.05,
+    "enabled": false,
+    "max_fraction_U": 0.1,
+    "micro_positions": 8192,
+    "min_frac": 0.1,
+    "peak_lr": 4e-05,
+    "warmup_frac": 0.03
+  },
+  "recipe": "union",
+  "schema": "belka-r1",
+  "seed": 20270101,
+  "sft": {
+    "auto": false,
+    "batch_targets": 4096,
+    "decay": 0.0,
+    "ignore": -100,
+    "micro_positions": 2048,
+    "min_frac": 0.1,
+    "passes": 1,
+    "peak_lr": 2e-05,
+    "reset_optimizer": true,
+    "warmup_frac": 0.05
+  },
+  "snapshot": "v21",
+  "tokenizer": {
+    "candidate": "byte_bpe",
+    "manifest_sha256": null,
+    "specials": [
+      "bos",
+      "eos",
+      "pad",
+      "system",
+      "user",
+      "assistant",
+      "eot"
+    ],
+    "template": "be-chat-1",
+    "vocab": 32768
+  }
+}

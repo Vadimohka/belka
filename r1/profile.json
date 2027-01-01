@@ -1,0 +1,11 @@
+{
+  "schema": "belka-r1", "launch": false, "seed": 20270101, "model_seed": 20270101,
+  "snapshot": "v21", "recipe": "union", "data_lock": null,
+  "tokenizer": {"candidate":"byte_bpe","vocab":16384,"manifest_sha256":null,"specials":["bos","eos","pad","system","user","assistant","eot"],"template":"be-chat-1"},
+  "model":{"layers":12,"width":640,"heads":10,"kv_heads":10,"head_dim":64,"ffn":1792,"context":2048,"theta":10000,"eps":0.000001,"tied":true,"qk_rms":"unit_no_gain","mlp":"swiglu","attention":"full_segment_causal","dropout":0},
+  "optimizer":{"name":"AdamW","betas":[0.9,0.95],"eps":1e-8,"clip":1.0,"master":"fp32","compute":"bf16"},
+  "base":{"micro_positions":8192,"batch_targets":65536,"passes":2,"peak_lr":0.0004,"min_frac":0.1,"warmup_frac":0.02,"decay":0.1,"schedule":"cosine","patience":3},
+  "quality":{"enabled":false,"max_fraction_U":0.1,"peak_lr":0.00004,"warmup_frac":0.03,"min_frac":0.1,"batch_targets":65536,"micro_positions":8192,"decay":0.05},
+  "sft":{"auto":false,"passes":1,"peak_lr":0.00002,"warmup_frac":0.05,"min_frac":0.1,"decay":0.0,"batch_targets":4096,"micro_positions":2048,"ignore":-100,"reset_optimizer":true},
+  "device":{"count":1,"memory_limit_fraction":0.88,"backend":"sdpa_per_segment","compile":false}
+}
